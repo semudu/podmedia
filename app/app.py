@@ -4,7 +4,7 @@ import os
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _RUN_DIR = os.path.join(_PROJECT_ROOT, 'run')
 
-if sys.stdout is None or sys.stderr is None:
+if sys.stdout is None or sys.stderr is None or '--daemon' in sys.argv:
     try:
         os.makedirs(_RUN_DIR, exist_ok=True)
         _log_path = os.path.join(_RUN_DIR, 'app.log')
@@ -13,10 +13,8 @@ if sys.stdout is None or sys.stderr is None:
         _log_file = open(_log_path, 'a', encoding='utf-8', errors='replace', buffering=1)
     except Exception:
         _log_file = open(os.devnull, 'w')
-    if sys.stdout is None:
-        sys.stdout = _log_file
-    if sys.stderr is None:
-        sys.stderr = _log_file
+    sys.stdout = _log_file
+    sys.stderr = _log_file
 
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import threading

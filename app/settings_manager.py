@@ -13,7 +13,12 @@ import radarr_sonarr_sync
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_PROPERTIES_PATH = os.path.join(PROJECT_ROOT, "config.properties")
 PLEX_ENV_PATH = os.path.join(PROJECT_ROOT, "services", "plex", ".env")
+PLEX_PREFS_PATH = os.path.join(
+    PROJECT_ROOT, "services", "plex", "config",
+    "Library", "Application Support", "Plex Media Server", "Preferences.xml"
+)
 TRAKT_YML_PATH = os.path.join(PROJECT_ROOT, "services", "tools", "plextraktsync", "config", "config.yml")
+TRAKT_SERVERS_YML_PATH = os.path.join(PROJECT_ROOT, "services", "tools", "plextraktsync", "config", "servers.yml")
 SLSKD_YML_PATH = os.path.join(PROJECT_ROOT, "services", "tools", "slskd", "config", "slskd.yml")
 ARR_CONFIGS = [
     ("radarr", os.path.join(PROJECT_ROOT, "services", "tools", "radarr", "config", "config.xml")),
@@ -72,6 +77,81 @@ def _write_env_file(path, updates):
             new_lines.append(f"{k}={v}")
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(new_lines) + "\n")
+
+
+def _sync_plex_custom_connections(plex_ip, plex_host=None):
+    """Syncs PLEX_ADVERTISE_IP directly to Plex's live /:/prefs API (when online) and Preferences.xml (when offline)
+    so LAN clients like Apple TV always receive the updated IP instead of a stale customConnections entry."""
+    if not plex_ip or not os.path.exists(PLEX_PREFS_PATH):
+        return False
+    token = ""
+    current_cc = ""
+    try:
+        tree = ET.parse(PLEX_PREFS_PATH)
+        root = tree.getroot()
+        token = root.attrib.get("PlexOnlineToken", "")
+        current_cc = root.attrib.get("customConnections", "")
+    except Exception:
+        return False
+
+    # 1. Try updating live Plex server via HTTP API (immediately persists & publishes to Plex.tv Cloud)
+    updated_live = False
+    if token:
+        try:
+            params = {"customConnections": plex_ip}
+            if plex_host:
+                params["FriendlyName"] = plex_host
+            qs = urllib.parse.urlencode(params)
+            req = urllib.request.Request(
+                f"http://127.0.0.1:32400/:/prefs?{qs}",
+                headers={"X-Plex-Token": token},
+                method="PUT",
+            )
+            with urllib.request.urlopen(req, timeout=4) as resp:
+                if resp.status in (200, 204):
+                    updated_live = True
+        except Exception:
+            updated_live = False
+
+    # 2. If Plex is offline (or live update didn't run), update Preferences.xml directly on disk
+    if not updated_live and current_cc != plex_ip:
+        try:
+            with open(PLEX_PREFS_PATH, "r", encoding="utf-8") as f:
+                xml_text = f.read()
+            if 'customConnections="' in xml_text:
+                new_text = re.sub(r'customConnections="[^"]*"', f'customConnections="{plex_ip}"', xml_text, count=1)
+            else:
+                new_text = re.sub(r'(\s*/?>)\s*$', f' customConnections="{plex_ip}"\\1', xml_text, count=1)
+            if new_text != xml_text:
+                with open(PLEX_PREFS_PATH, "w", encoding="utf-8") as f:
+                    f.write(new_text)
+                return True
+        except Exception:
+            pass
+    return updated_live
+
+
+def _sync_trakt_servers_ip(plex_ip):
+    """Updates stale LAN IP (192.168.x.x / 10.x.x.x) in PlexTraktSync servers.yml when Plex Advertise IP changes."""
+    if not plex_ip or not os.path.exists(TRAKT_SERVERS_YML_PATH):
+        return False
+    m = re.search(r"https?://((?:192\.168|10\.\d+|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+)", plex_ip)
+    if not m:
+        return False
+    new_ip = m.group(1)
+    new_dash = new_ip.replace(".", "-")
+    try:
+        with open(TRAKT_SERVERS_YML_PATH, "r", encoding="utf-8") as f:
+            text = f.read()
+        new_text = re.sub(r"http://192\.168\.\d+\.\d+:32400", f"http://{new_ip}:32400", text)
+        new_text = re.sub(r"https://192-168-\d+-\d+(\.[a-f0-9]+\.plex\.direct:32400)", rf"https://{new_dash}\1", new_text)
+        if new_text != text:
+            with open(TRAKT_SERVERS_YML_PATH, "w", encoding="utf-8") as f:
+                f.write(new_text)
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def _read_trakt_yml():
@@ -437,7 +517,7 @@ def save_settings(payload):
         changed_arr = _write_allowed_hosts(payload.get("allowed_hosts", ""))
         restart_targets.extend(changed_arr)
 
-    # Update Plex .env
+    # Update Plex .env, Preferences.xml customConnections & PlexTraktSync servers.yml
     plex_ip = str(payload.get("plex_advertise_ip", old_env.get("PLEX_ADVERTISE_IP", ""))).strip()
     plex_host = str(payload.get("plex_hostname", old_env.get("PLEX_HOSTNAME", "podmedia"))).strip() or "podmedia"
     tz = str(payload.get("timezone", old_env.get("TZ", "Europe/Istanbul"))).strip() or "UTC"
@@ -452,6 +532,10 @@ def save_settings(payload):
             "TZ": tz,
         })
         restart_targets.append("plex")
+    if plex_ip:
+        _sync_plex_custom_connections(plex_ip, plex_host)
+        if _sync_trakt_servers_ip(plex_ip):
+            restart_targets.append("plextraktsync")
 
     # Update PlexTraktSync config.yml
     if os.path.exists(TRAKT_YML_PATH):
