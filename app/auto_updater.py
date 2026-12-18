@@ -44,15 +44,18 @@ class ContainerAutoUpdater(threading.Thread):
             self.is_checking = True
 
         try:
+            import container_runtime
+            rt_cli = container_runtime.cli()
+
             # 1. Discover currently running PodMedia containers
             res = subprocess.run(
-                ['podman', 'ps', '--filter', 'name=media_center_', '--format', '{{.Names}}'],
+                [rt_cli, 'ps', '--filter', 'name=media_center_', '--format', '{{.Names}}'],
                 capture_output=True, text=True, **subproc_kwargs()
             )
             if res.returncode != 0:
                 with self.lock:
-                    self.last_result = "Podman servisine erişilemedi"
-                return {"status": "error", "message": "Podman erişilemedi."}
+                    self.last_result = f"{rt_cli.capitalize()} servisine erişilemedi"
+                return {"status": "error", "message": f"{rt_cli.capitalize()} erişilemedi."}
 
             running = [c.strip() for c in res.stdout.strip().splitlines() if c.strip()]
             if not running:
@@ -66,7 +69,7 @@ class ContainerAutoUpdater(threading.Thread):
             for container in running:
                 # Get current running image hash
                 res_cur = subprocess.run(
-                    ['podman', 'inspect', container, '--format', '{{.Image}}'],
+                    [rt_cli, 'inspect', container, '--format', '{{.Image}}'],
                     capture_output=True, text=True, **subproc_kwargs()
                 )
                 if res_cur.returncode != 0:
@@ -75,7 +78,7 @@ class ContainerAutoUpdater(threading.Thread):
 
                 # Get image name/tag (e.g. lscr.io/linuxserver/sonarr:latest)
                 res_name = subprocess.run(
-                    ['podman', 'inspect', container, '--format', '{{.Config.Image}}'],
+                    [rt_cli, 'inspect', container, '--format', '{{.Config.Image}}'],
                     capture_output=True, text=True, **subproc_kwargs()
                 )
                 img_name = res_name.stdout.strip()
@@ -83,27 +86,27 @@ class ContainerAutoUpdater(threading.Thread):
                     continue
 
                 # Check registry by pulling latest manifest
-                pull_res = subprocess.run(['podman', 'pull', img_name], capture_output=True, text=True, **subproc_kwargs())
+                pull_res = subprocess.run([rt_cli, 'pull', img_name], capture_output=True, text=True, **subproc_kwargs())
                 if pull_res.returncode != 0:
                     continue
 
                 # Check if pulled image ID is different from current running image ID
                 res_new = subprocess.run(
-                    ['podman', 'inspect', img_name, '--format', '{{.Id}}'],
+                    [rt_cli, 'inspect', img_name, '--format', '{{.Id}}'],
                     capture_output=True, text=True, **subproc_kwargs()
                 )
                 latest_img_id = res_new.stdout.strip()
 
                 if latest_img_id and latest_img_id != current_img_id:
                     print(f"🔄 [AutoUpdater] Yeni sürüm tespit edildi: {container} ({img_name}). Konteyner yenileniyor...")
-                    
+
                     # Recreate container
                     self._recreate_container(container)
                     updated_containers.append(container)
 
             # Prune obsolete image layers if updates occurred
             if updated_containers:
-                subprocess.run(['podman', 'image', 'prune', '-f'], capture_output=True, text=True, **subproc_kwargs())
+                subprocess.run([rt_cli, 'image', 'prune', '-f'], capture_output=True, text=True, **subproc_kwargs())
                 result_msg = f"{len(updated_containers)} konteyner güncellendi: {', '.join(updated_containers)}"
             else:
                 result_msg = f"Tüm açık konteynerler güncel ({len(running)} aktif)"
@@ -131,11 +134,25 @@ class ContainerAutoUpdater(threading.Thread):
             if app_dir not in sys.path:
                 sys.path.insert(0, app_dir)
             import podman_manager
+            import container_runtime
 
             # Determine service name from container name
             if container_name == 'media_center_plex':
                 service_cmd = 'plex'
                 compose_dir = os.path.join(PROJECT_ROOT, 'services', 'plex')
+            elif container_name == 'media_center_jellyfin':
+                service_cmd = 'jellyfin'
+                compose_dir = os.path.join(PROJECT_ROOT, 'services', 'jellyfin')
+            elif container_name == 'media_center_gluetun':
+                service_cmd = 'gluetun'
+                compose_dir = os.path.join(PROJECT_ROOT, 'services', 'tools', 'vpn')
+            elif container_name == 'media_center_qbittorrent':
+                import features
+                service_cmd = 'qbittorrent'
+                if features.get_features().get('enable_vpn'):
+                    compose_dir = os.path.join(PROJECT_ROOT, 'services', 'tools', 'vpn')
+                else:
+                    compose_dir = os.path.join(PROJECT_ROOT, 'services', 'tools')
             else:
                 service_name = podman_manager.TOOL_MAP.get(container_name)
                 if not service_name:
@@ -144,10 +161,11 @@ class ContainerAutoUpdater(threading.Thread):
                 compose_dir = os.path.join(PROJECT_ROOT, 'services', 'tools')
 
             # Force remove old container
-            subprocess.run(['podman', 'rm', '-f', container_name], capture_output=True, text=True, **subproc_kwargs())
+            container_runtime.remove_container(container_name, force=True)
 
             # Recreate with latest image via podman_manager's environment injection
-            for _ in podman_manager.run_command_generator(f'podman-compose up -d {service_cmd}', cwd=compose_dir):
+            up_cmd = container_runtime.compose_up_cmd(service_cmd)
+            for _ in podman_manager.run_command_generator(up_cmd, cwd=compose_dir):
                 pass
 
             print(f"✓ [AutoUpdater] {container_name} başarıyla en son sürüme güncellendi.")

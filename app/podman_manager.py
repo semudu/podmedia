@@ -33,14 +33,21 @@ MEDIA_DIR = config.get('paths', 'media_dir', fallback='./media')
 MEDIA_STUB_DIR = './media_external_stub'
 DOWNLOADS_DIR = config.get('paths', 'downloads_dir', fallback='./downloads')
 
+import container_runtime
+import features
+
 ALL_CONTAINERS = [
     'media_center_plex',
+    'media_center_jellyfin',
     'media_center_plextraktsync',
     'media_center_radarr',
     'media_center_sonarr',
     'media_center_prowlarr',
     'media_center_qbittorrent',
     'media_center_flaresolverr',
+    'media_center_bazarr',
+    'media_center_jellyseerr',
+    'media_center_gluetun',
     'media_center_aurral',
     'media_center_slskd'
 ]
@@ -52,15 +59,23 @@ TOOL_MAP = {
     'media_center_prowlarr': 'prowlarr',
     'media_center_qbittorrent': 'qbittorrent',
     'media_center_flaresolverr': 'flaresolverr',
+    'media_center_bazarr': 'bazarr',
+    'media_center_jellyseerr': 'jellyseerr',
     'media_center_aurral': 'aurral',
     'media_center_slskd': 'slskd'
 }
 
 EXTERNAL_DISK_CONTAINERS = {
     'media_center_plex',
+    'media_center_jellyfin',
     'media_center_radarr',
     'media_center_sonarr',
+    'media_center_bazarr',
 }
+
+
+def get_active_media_server_container():
+    return 'media_center_jellyfin' if features.get_features().get('media_server') == 'jellyfin' else 'media_center_plex'
 
 
 def normalize_mode(mode):
@@ -183,23 +198,39 @@ def any_mode_state_file_exists():
 
 
 def get_mode_containers(mode):
-    """Returns the set of containers required by an activity mode."""
+    """Returns the set of containers required by an activity mode, honoring [features] flags."""
     m = normalize_mode(mode)
+    feats = features.get_features()
+    ms_container = get_active_media_server_container()
+
     if m == 'video':
-        c = {'media_center_plex'}
-        if is_plextraktsync_configured():
+        c = {ms_container}
+        if ms_container == 'media_center_plex' and is_plextraktsync_configured():
             c.add('media_center_plextraktsync')
+        if feats.get('enable_jellyseerr'):
+            c.add('media_center_jellyseerr')
         return c
     if m == 'downloads':
-        return {
+        if not feats.get('enable_downloads', True):
+            return set()
+        c = {
             'media_center_radarr',
             'media_center_sonarr',
             'media_center_prowlarr',
             'media_center_qbittorrent',
             'media_center_flaresolverr',
         }
+        if feats.get('enable_bazarr'):
+            c.add('media_center_bazarr')
+        if feats.get('enable_vpn'):
+            c.add('media_center_gluetun')
+        if feats.get('enable_jellyseerr'):
+            c.add('media_center_jellyseerr')
+        return c
     if m == 'music':
-        c = {'media_center_aurral', 'media_center_plex'}
+        if not feats.get('enable_music', True):
+            return set()
+        c = {'media_center_aurral', ms_container}
         if get_music_start_slskd():
             c.add('media_center_slskd')
         return c
@@ -289,6 +320,22 @@ def run_command_generator(cmd, cwd=None, force_stub=False):
         env = os.environ.copy()
         env['MEDIA_DIR'] = resolve_compose_path(MEDIA_DIR, cwd)
         env['DOWNLOADS_DIR'] = resolve_compose_path(DOWNLOADS_DIR, cwd)
+        if 'TZ' not in env:
+            for env_rel in (('services', 'plex', '.env'), ('services', 'jellyfin', '.env')):
+                env_p = os.path.join(project_root, *env_rel)
+                if os.path.exists(env_p):
+                    try:
+                        with open(env_p, 'r', encoding='utf-8', errors='ignore') as ef:
+                            for line in ef:
+                                if line.strip().startswith('TZ='):
+                                    tz_val = line.strip().split('=', 1)[1].strip()
+                                    if tz_val:
+                                        env['TZ'] = tz_val
+                                    break
+                    except Exception:
+                        pass
+                if 'TZ' in env:
+                    break
 
         # Dynamic external drive resolution: when force_stub=True (e.g. Music-only Plexamp mode),
         # always bind media_external_stub so the external HDD can stay asleep at 0 RPM.
@@ -325,25 +372,25 @@ def run_command_generator(cmd, cwd=None, force_stub=False):
 
 
 def is_podman_machine_running():
-    """Checks if the podman machine VM is currently running."""
-    try:
-        list_res = subprocess.run(['podman', 'machine', 'list', '--format', 'json'], capture_output=True, text=True, **subproc_kwargs())
-        if list_res.returncode == 0 and list_res.stdout.strip():
-            machines = json.loads(list_res.stdout)
-            return any(m.get('Running') for m in machines)
-    except Exception:
-        pass
-    return False
+    """Checks if the active container engine (Podman VM or Docker daemon) is currently running."""
+    return container_runtime.is_machine_running()
 
 
 def ensure_podman_machine():
-    """Ensures that the Podman machine is running and responsive."""
-    for attempt in range(3):
-        res = subprocess.run(['podman', 'info'], capture_output=True, text=True, **subproc_kwargs())
+    """Ensures that the active container runtime (Podman machine or Docker daemon) is running and responsive."""
+    rt = container_runtime.get_runtime_info()
+    rt_cli = rt["cli"]
+
+    for _ in range(3):
+        res = subprocess.run([rt_cli, 'info'], capture_output=True, text=True, **subproc_kwargs())
         if res.returncode == 0:
-            yield "[✓] Podman machine is active.\n"
+            yield f"[✓] {rt_cli.capitalize()} runtime is active.\n"
             return
         time.sleep(1)
+
+    if rt["is_docker"]:
+        yield "[!] Docker daemon is not responding. Please start Docker Desktop or Docker Engine.\n"
+        return
 
     if is_podman_machine_running():
         for _ in range(5):
@@ -372,41 +419,29 @@ def ensure_podman_machine():
 
 
 def ensure_network():
-    """Ensures that the dedicated Podman network exists."""
-    res = subprocess.run(['podman', 'network', 'ls', '--format', '{{.Name}}'], capture_output=True, text=True, **subproc_kwargs())
+    """Ensures that the dedicated container bridge network exists."""
+    rt_cli = container_runtime.cli()
+    res = subprocess.run([rt_cli, 'network', 'ls', '--format', '{{.Name}}'], capture_output=True, text=True, **subproc_kwargs())
     if NETWORK_NAME not in res.stdout.splitlines():
         yield f"[+] Creating network '{NETWORK_NAME}'...\n"
-        for line in run_command_generator(f'podman network create {NETWORK_NAME}'):
+        for line in run_command_generator(f'{rt_cli} network create {NETWORK_NAME}'):
             yield line
 
 
 def get_container_mount_mode(cname):
     """Returns 'stub' if container binds media_external_stub, 'external' if it binds an external drive, or None."""
-    try:
-        insp = subprocess.run(
-            ['podman', 'inspect', '--format', '{{range .Mounts}}{{.Source}} {{end}}', cname],
-            capture_output=True, text=True, timeout=5, **subproc_kwargs()
-        )
-        if insp.returncode == 0 and insp.stdout.strip():
-            mounts_str = insp.stdout.strip()
-            if 'media_external_stub' in mounts_str:
-                return 'stub'
-            return 'external'
-    except Exception:
-        pass
+    mounts_str = container_runtime.inspect_format(cname, '{{range .Mounts}}{{.Source}} {{end}}')
+    if mounts_str:
+        if 'media_external_stub' in mounts_str:
+            return 'stub'
+        return 'external'
     return None
 
 
 def get_containers_using_external_disk(running_names=None):
     """Returns list of currently running containers that actually hold an external-disk mount (excluding stub mounts)."""
     if running_names is None:
-        running_names = set()
-        try:
-            res = subprocess.run(['podman', 'ps', '--filter', 'name=media_center_', '--format', '{{.Names}}'], capture_output=True, text=True, timeout=5, **subproc_kwargs())
-            if res.returncode == 0:
-                running_names = {c.strip() for c in res.stdout.strip().splitlines() if c.strip()}
-        except Exception:
-            pass
+        running_names = container_runtime.list_running_containers('media_center_')
     else:
         running_names = set(running_names)
 
@@ -417,39 +452,32 @@ def get_containers_using_external_disk(running_names=None):
     return using_ext
 
 
-def get_plex_disk_mode(plex_running=None):
-    """Returns 'external', 'stub', or 'off' describing how Plex is currently mounted."""
-    if plex_running is None:
+def get_plex_disk_mode(media_server_running=None):
+    """Returns 'external', 'stub', or 'off' describing how the active media server (Plex/Jellyfin) is mounted."""
+    ms_container = get_active_media_server_container()
+    if media_server_running is None:
         states, _ = get_container_states()
-        plex_running = states.get('media_center_plex', False)
-    if not plex_running:
+        media_server_running = states.get(ms_container, False)
+    if not media_server_running:
         return 'off'
-    return get_container_mount_mode('media_center_plex') or 'external'
+    return get_container_mount_mode(ms_container) or 'external'
 
 
 def get_container_states():
-    """Queries running containers and computes activity mode states (intent-aware for shared Plex)."""
-    running_set = set()
-    try:
-        res = subprocess.run(['podman', 'ps', '--format', '{{.Names}}'], capture_output=True, text=True, timeout=5, **subproc_kwargs())
-        if res.returncode == 0:
-            for line in res.stdout.strip().splitlines():
-                if line.strip():
-                    running_set.add(line.strip())
-    except Exception as e:
-        print("Error reading Podman status:", e)
-
+    """Queries running containers and computes activity mode states (intent-aware for shared Plex/Jellyfin)."""
+    running_set = container_runtime.list_running_containers(prefix="")
     states = {c: (c in running_set) for c in ALL_CONTAINERS}
-    music_on = states['media_center_aurral'] or states['media_center_slskd']
-    downloads_on = (
+    feats = features.get_features()
+    ms_container = get_active_media_server_container()
+
+    music_on = feats.get('enable_music', True) and (states['media_center_aurral'] or states['media_center_slskd'])
+    downloads_on = feats.get('enable_downloads', True) and (
         states['media_center_radarr']
         and states['media_center_sonarr']
         and states['media_center_qbittorrent']
     )
 
-    # Plex is shared between Video (Cinema) and Music (Plexamp).
-    # If Music mode is active and video.running does not exist, Plex is running solely for Music mode.
-    if not states['media_center_plex']:
+    if not states.get(ms_container, False):
         video_on = False
     elif is_mode_state_active('video'):
         video_on = True
@@ -481,20 +509,21 @@ def ensure_external_mounts(use_external_disk=True, target_containers=None):
 
             active = disk_manager.get_active_disk()
             if active and active.get("connected") and active.get("letter"):
-                letter = active["letter"][0].lower()
-                drive_root = f"{letter.upper()}:\\"
+                letter = active["letter"][0].lower() if os.name == 'nt' else active["letter"]
                 if os.name == 'nt':
+                    drive_root = f"{letter.upper()}:\\"
                     try:
                         os.listdir(drive_root)
                     except Exception:
                         pass
-                    check_cmd = f"stat /mnt/{letter}/media >/dev/null 2>&1"
-                    chk = subprocess.run(['podman', 'machine', 'ssh', check_cmd], capture_output=True, text=True, **subproc_kwargs())
-                    if chk.returncode != 0:
-                        yield f"[+] Mounting external disk ({letter.upper()}:) into Podman VM...\n"
-                        mount_cmd = f"sudo umount -l /mnt/{letter} 2>/dev/null; sudo mkdir -p /mnt/{letter} && sudo mount -t drvfs '{letter.upper()}:\\' /mnt/{letter}"
-                        subprocess.run(['podman', 'machine', 'ssh', mount_cmd], capture_output=True, text=True, **subproc_kwargs())
-                expected_mount_token = f"/mnt/{letter}/media"
+                    if container_runtime.get_runtime_info().get("is_podman"):
+                        check_cmd = f"stat /mnt/{letter}/media >/dev/null 2>&1"
+                        chk = subprocess.run(['podman', 'machine', 'ssh', check_cmd], capture_output=True, text=True, **subproc_kwargs())
+                        if chk.returncode != 0:
+                            yield f"[+] Mounting external disk ({letter.upper()}:) into Podman VM...\n"
+                            mount_cmd = f"sudo umount -l /mnt/{letter} 2>/dev/null; sudo mkdir -p /mnt/{letter} && sudo mount -t drvfs '{letter.upper()}:\\' /mnt/{letter}"
+                            subprocess.run(['podman', 'machine', 'ssh', mount_cmd], capture_output=True, text=True, **subproc_kwargs())
+                expected_mount_token = f"/mnt/{letter}/media" if os.name == 'nt' else os.path.join(letter, "media")
             else:
                 yield "[i] No external disk attached — running in local storage mode.\n"
                 expected_mount_token = "media_external_stub"
@@ -504,15 +533,10 @@ def ensure_external_mounts(use_external_disk=True, target_containers=None):
 
         check_list = (set(target_containers) & EXTERNAL_DISK_CONTAINERS) if target_containers is not None else EXTERNAL_DISK_CONTAINERS
         for cname in check_list:
-            insp = subprocess.run(
-                ['podman', 'inspect', '--format', '{{range .Mounts}}{{.Source}} {{end}}', cname],
-                capture_output=True, text=True, **subproc_kwargs()
-            )
-            if insp.returncode == 0 and insp.stdout.strip():
-                mounts_str = insp.stdout.strip()
-                if expected_mount_token not in mounts_str:
-                    yield f"[i] Updating storage mount binding for {cname}...\n"
-                    subprocess.run(['podman', 'rm', '-f', cname], capture_output=True, text=True, **subproc_kwargs())
+            mounts_str = container_runtime.inspect_format(cname, '{{range .Mounts}}{{.Source}} {{end}}')
+            if mounts_str and expected_mount_token not in mounts_str:
+                yield f"[i] Updating storage mount binding for {cname}...\n"
+                container_runtime.remove_container(cname, force=True)
     except Exception as e:
         print("Error ensuring external mounts:", e)
 
@@ -520,7 +544,9 @@ def ensure_external_mounts(use_external_disk=True, target_containers=None):
 def reconcile_modes(active_modes):
     """Declarative union orchestrator: reconciles running containers & external disk state
     to exactly match the requested set of active activity modes (video / downloads / music)."""
-    normalized = {normalize_mode(m) for m in (active_modes or set()) if normalize_mode(m) in VALID_MODES}
+    feats = features.get_features()
+    enabled_set = set(feats.get("enabled_modes") or VALID_MODES)
+    normalized = {normalize_mode(m) for m in (active_modes or set()) if normalize_mode(m) in enabled_set}
     target_containers, needs_disk = compute_target_for_modes(normalized)
     policy = get_disk_wake_policy()
     use_external_disk = needs_disk or (policy == 'always' and bool(target_containers))
@@ -539,17 +565,16 @@ def reconcile_modes(active_modes):
     for log in ensure_podman_machine():
         yield log
 
-    # Stop untargeted containers FIRST so removed disk-dependent containers release mounts immediately
-    res = subprocess.run(['podman', 'ps', '--filter', 'name=media_center_', '--format', '{{.Names}}'], capture_output=True, text=True, **subproc_kwargs())
-    if res.returncode == 0:
-        for c in res.stdout.strip().splitlines():
-            c = c.strip()
-            if c and c not in target_containers:
-                yield f"[-] Stopping: {c}...\n"
-                for log in run_command_generator(f'podman stop {c}'):
-                    yield log
+    rt_cli = container_runtime.cli()
 
-    # Ensure external disk / stub mounts match the active modes (recreates Plex if swapping stub <-> external)
+    # Stop untargeted containers FIRST so removed disk-dependent containers release mounts immediately
+    for c in sorted(container_runtime.list_running_containers('media_center_')):
+        if c not in target_containers:
+            yield f"[-] Stopping: {c}...\n"
+            for log in run_command_generator(f'{rt_cli} stop {c}'):
+                yield log
+
+    # Ensure external disk / stub mounts match the active modes (recreates media server if swapping stub <-> external)
     if target_containers & EXTERNAL_DISK_CONTAINERS:
         for log in ensure_external_mounts(use_external_disk=use_external_disk, target_containers=target_containers):
             yield log
@@ -565,7 +590,7 @@ def reconcile_modes(active_modes):
         mode_note = "disk-free stub mode for Plexamp" if force_stub else "external archive mode"
         yield f"[+] Starting Plex Media Server ({mode_note})...\n"
         plex_dir = os.path.join(services_dir, 'plex')
-        for log in run_command_generator('podman-compose up -d plex', cwd=plex_dir, force_stub=force_stub):
+        for log in run_command_generator(container_runtime.compose_up_cmd('plex'), cwd=plex_dir, force_stub=force_stub):
             yield log
         if not force_stub:
             try:
@@ -573,17 +598,84 @@ def reconcile_modes(active_modes):
                 media_watcher.trigger_plex_full_scan_on_startup()
             except Exception:
                 pass
+        _maybe_sync_bazarr_media_server(running_now.get('media_center_bazarr'))
+
+    if 'media_center_jellyfin' in target_containers and not running_now.get('media_center_jellyfin', False):
+        mode_note = "disk-free stub mode for Music" if force_stub else "external archive mode"
+        yield f"[+] Starting Jellyfin Media Server ({mode_note})...\n"
+        jf_dir = os.path.join(services_dir, 'jellyfin')
+        for log in run_command_generator(container_runtime.compose_up_cmd('jellyfin'), cwd=jf_dir, force_stub=force_stub):
+            yield log
+        yield "[+] Auto-provisioning Jellyfin account & media libraries (zero-touch)...\n"
+        try:
+            import bootstrapper
+            rep = bootstrapper.run_auto_bootstrap(async_mode=False, targets={'jellyfin'}, wait_seconds=45)
+            jf_res = (rep or {}).get("services", {}).get("jellyfin", {})
+            if jf_res.get("changes"):
+                changes_str = ", ".join(jf_res["changes"])
+                jf_user = jf_res.get("username", "admin")
+                yield f"[✓] Jellyfin hazır! ({changes_str} · kullanıcı: {jf_user})\n"
+            elif jf_res.get("online"):
+                yield "[✓] Jellyfin kütüphaneleri ve hesabı hazır.\n"
+        except Exception:
+            pass
+        _maybe_sync_bazarr_media_server(running_now.get('media_center_bazarr'))
+
+    if 'media_center_gluetun' in target_containers and not running_now.get('media_center_gluetun', False):
+        vpn_env_path = os.path.join(services_dir, 'tools', 'vpn', '.env')
+        has_vpn_creds = False
+        if os.path.exists(vpn_env_path):
+            try:
+                with open(vpn_env_path, 'r', encoding='utf-8', errors='ignore') as vf:
+                    for vline in vf:
+                        vs = vline.strip()
+                        if vs.startswith(('WIREGUARD_PRIVATE_KEY=', 'OPENVPN_USER=')) and vs.split('=', 1)[1].strip():
+                            has_vpn_creds = True
+                            break
+            except Exception:
+                pass
+        if not has_vpn_creds:
+            yield "[!] VPN etkin fakat services/tools/vpn/.env içinde WireGuard/OpenVPN bilgileri henüz tanımlanmamış!\n"
+        yield "[+] Starting Gluetun VPN sidecar...\n"
+        vpn_dir = os.path.join(services_dir, 'tools', 'vpn')
+        for log in run_command_generator(container_runtime.compose_up_cmd('gluetun'), cwd=vpn_dir, force_stub=force_stub):
+            yield log
+        time.sleep(2)
+
+    use_vpn_for_qbit = ('media_center_gluetun' in target_containers)
+    if 'media_center_qbittorrent' in target_containers:
+        qbit_net_mode = container_runtime.inspect_format('media_center_qbittorrent', '{{.HostConfig.NetworkMode}}')
+        if qbit_net_mode:
+            is_vpn_net = ('media_center_gluetun' in qbit_net_mode or 'container:' in qbit_net_mode)
+            if use_vpn_for_qbit != is_vpn_net:
+                yield f"[i] Updating qBittorrent network mode ({'VPN' if use_vpn_for_qbit else 'Direct'})...\n"
+                container_runtime.remove_container('media_center_qbittorrent', force=True)
+                running_now['media_center_qbittorrent'] = False
 
     tools_to_start = [
         svc for cname, svc in TOOL_MAP.items()
         if cname in target_containers and not running_now.get(cname, False)
+        and not (use_vpn_for_qbit and svc == 'qbittorrent')
     ]
+    if use_vpn_for_qbit and 'media_center_qbittorrent' in target_containers and not running_now.get('media_center_qbittorrent', False):
+        yield "[+] Starting qBittorrent inside Gluetun VPN network namespace...\n"
+        vpn_dir = os.path.join(services_dir, 'tools', 'vpn')
+        for log in run_command_generator(container_runtime.compose_up_cmd('qbittorrent'), cwd=vpn_dir, force_stub=force_stub):
+            yield log
+
     if tools_to_start:
         tools_str = " ".join(tools_to_start)
         yield f"[+] Starting tools: {tools_str}...\n"
         tools_dir = os.path.join(services_dir, 'tools')
-        for log in run_command_generator(f'podman-compose up -d {tools_str}', cwd=tools_dir, force_stub=force_stub):
+        for log in run_command_generator(container_runtime.compose_up_cmd(tools_to_start), cwd=tools_dir, force_stub=force_stub):
             yield log
+        bs_targets = set(tools_to_start) | ({'qbittorrent'} if use_vpn_for_qbit else set())
+        if bs_targets & {'radarr', 'sonarr', 'prowlarr', 'bazarr', 'jellyseerr'}:
+            try:
+                import bootstrapper
+                bootstrapper.run_auto_bootstrap(async_mode=True, targets=bs_targets, wait_seconds=40)
+            except Exception:
+                pass
         if 'radarr' in tools_to_start or 'sonarr' in tools_to_start:
             try:
                 import media_watcher
@@ -636,34 +728,39 @@ def release_external_mounts_with_logs(power_down=None):
         letters = set()
         active_disk = disk_manager.get_active_disk()
         if active_disk and active_disk.get('letter'):
-            letters.add(active_disk['letter'][0].lower())
-        for d in disk_manager.list_available_drives():
-            if d.get('letter'):
-                letters.add(d['letter'][0].lower())
-        letters.update(['e', 'f', 'g'])
+            letters.add(active_disk['letter'][0].lower() if os.name == 'nt' else active_disk['letter'])
+        else:
+            saved_letter = disk_manager.get_saved_disk_letter()
+            if saved_letter:
+                letters.add(saved_letter[0].lower() if os.name == 'nt' else saved_letter)
+
+        if not letters:
+            return
 
         drive_label = f"{active_disk.get('label', 'External Disk')} ({active_disk.get('letter')})" if active_disk and active_disk.get('letter') else "External Disk"
+        rt_info = container_runtime.get_runtime_info()
 
-        if machine_running:
+        if machine_running and os.name == 'nt' and rt_info.get('is_podman'):
             yield f"[-] Unmounting {drive_label} from Podman VM & WSL (/mnt/...)...\n"
             unmount_cmds = " ; ".join([f"sudo umount -l /mnt/{l} 2>/dev/null" for l in letters])
             subprocess.run(['podman', 'machine', 'ssh', unmount_cmds], capture_output=True, text=True, **subproc_kwargs())
             for l in letters:
                 subprocess.run(['wsl', '-d', 'podman-machine-default', '-u', 'root', 'umount', '-l', f'/mnt/{l}'], capture_output=True, text=True, **subproc_kwargs())
 
-        if power_down:
-            yield f"[-] Putting {drive_label} into Offline & Standby (Motor Spin-Down) mode...\n"
-        else:
-            yield f"[-] Flushing volume buffers & releasing Windows locks for {drive_label}...\n"
-        any_released = False
-        for l in letters:
-            if disk_manager.safely_release_drive(l, power_down=power_down):
-                any_released = True
-        if any_released:
+        if os.name == 'nt':
             if power_down:
-                yield f"[✓] {drive_label} powered down (Offline / 0 RPM) and protected.\n"
+                yield f"[-] Putting {drive_label} into Offline & Standby (Motor Spin-Down) mode...\n"
             else:
-                yield f"[✓] {drive_label} safely unmounted and ready to eject.\n"
+                yield f"[-] Flushing volume buffers & releasing Windows locks for {drive_label}...\n"
+            any_released = False
+            for l in letters:
+                if disk_manager.safely_release_drive(l, power_down=power_down):
+                    any_released = True
+            if any_released:
+                if power_down:
+                    yield f"[✓] {drive_label} powered down (Offline / 0 RPM) and protected.\n"
+                else:
+                    yield f"[✓] {drive_label} safely unmounted and ready to eject.\n"
     except Exception as e:
         print("Error releasing external mounts:", e)
 
@@ -681,11 +778,9 @@ def stop_all_containers_sync(power_down=True):
         remove_mode_state_file(m)
     try:
         if is_podman_machine_running():
-            res = subprocess.run(['podman', 'ps', '--filter', 'name=media_center_', '--format', '{{.Names}}'], capture_output=True, text=True, **subproc_kwargs())
-            if res.returncode == 0:
-                containers = [c.strip() for c in res.stdout.strip().splitlines() if c.strip()]
-                if containers:
-                    subprocess.run(['podman', 'stop', '-t', '2'] + containers, capture_output=True, text=True, **subproc_kwargs())
+            containers = sorted(container_runtime.list_running_containers('media_center_'))
+            if containers:
+                container_runtime.stop_containers(containers, timeout_sec=2)
         release_external_mounts(power_down=power_down)
     except Exception as e:
         print("Error during sync container cleanup:", e)
@@ -695,22 +790,36 @@ def stop_all_containers(power_down=None):
     """Stops all running PodMedia containers and releases/sleeps external disk according to policy."""
     for m in VALID_MODES:
         remove_mode_state_file(m)
+    rt_cli = container_runtime.cli()
     if is_podman_machine_running():
         yield "[!] Stopping all PodMedia services...\n"
-        res = subprocess.run(['podman', 'ps', '--filter', 'name=media_center_', '--format', '{{.Names}}'], capture_output=True, text=True, **subproc_kwargs())
-        if res.returncode == 0:
-            running = [c.strip() for c in res.stdout.strip().splitlines() if c.strip()]
-            if not running:
-                yield "[i] No running PodMedia containers found.\n"
-            for c in running:
-                yield f"[-] Stopping: {c}...\n"
-                for log in run_command_generator(f'podman stop {c}'):
-                    yield log
+        running = sorted(container_runtime.list_running_containers('media_center_'))
+        if not running:
+            yield "[i] No running PodMedia containers found.\n"
+        for c in running:
+            yield f"[-] Stopping: {c}...\n"
+            for log in run_command_generator(f'{rt_cli} stop {c}'):
+                yield log
     else:
-        yield "[i] Podman machine is already offline.\n"
+        yield f"[i] {rt_cli.capitalize()} runtime is already offline.\n"
     for log in release_external_mounts_with_logs(power_down=power_down):
         yield log
     yield "\n[✓] ALL SERVICES STOPPED (External disk released)!\n"
+
+
+def _maybe_sync_bazarr_media_server(bazarr_running=None):
+    """Triggers async Bazarr re-sync after Plex/Jellyfin startup when Bazarr is enabled and running."""
+    if not features.get_features().get('enable_bazarr'):
+        return
+    if bazarr_running is None:
+        bazarr_running = bool(container_runtime.list_running_containers('media_center_bazarr'))
+    if not bazarr_running:
+        return
+    try:
+        import bootstrapper
+        bootstrapper.run_auto_bootstrap(async_mode=True, targets={'bazarr'}, wait_seconds=15)
+    except Exception:
+        pass
 
 
 def start_single_app(app_name):
@@ -726,40 +835,69 @@ def start_single_app(app_name):
 
     app_map = {
         'plex': ('plex', 'plex'),
+        'jellyfin': ('jellyfin', 'jellyfin'),
         'plextraktsync': ('tools', 'plextraktsync'),
         'radarr': ('tools', 'radarr'),
         'sonarr': ('tools', 'sonarr'),
         'prowlarr': ('tools', 'prowlarr'),
         'qbittorrent': ('tools', 'qbittorrent'),
         'flaresolverr': ('tools', 'flaresolverr'),
+        'bazarr': ('tools', 'bazarr'),
+        'jellyseerr': ('tools', 'jellyseerr'),
+        'gluetun': (os.path.join('tools', 'vpn'), 'gluetun'),
         'aurral': ('tools', 'aurral'),
         'slskd': ('tools', 'slskd')
     }
 
     if app_name in app_map:
         folder, service = app_map[app_name]
+        if app_name == 'qbittorrent' and features.get_features().get('enable_vpn'):
+            folder = os.path.join('tools', 'vpn')
         yield f"[+] Starting '{app_name.upper()}' service...\n"
         work_dir = os.path.join(project_root, 'services', folder)
-        for log in run_command_generator(f'podman-compose up -d {service}', cwd=work_dir):
+        for log in run_command_generator(container_runtime.compose_up_cmd(service), cwd=work_dir):
             yield log
-        if app_name == 'plex':
+        if app_name in ('plex', 'jellyfin'):
             write_mode_state_file('video')
-            if is_plextraktsync_configured():
+            if app_name == 'plex' and is_plextraktsync_configured():
                 yield "[+] Starting PlexTraktSync companion service...\n"
                 tools_dir = os.path.join(project_root, 'services', 'tools')
-                for log in run_command_generator('podman-compose up -d plextraktsync', cwd=tools_dir):
+                for log in run_command_generator(container_runtime.compose_up_cmd('plextraktsync'), cwd=tools_dir):
                     yield log
+            if app_name == 'plex':
+                try:
+                    import media_watcher
+                    media_watcher.trigger_plex_full_scan_on_startup()
+                except Exception:
+                    pass
+                _maybe_sync_bazarr_media_server()
+            elif app_name == 'jellyfin':
+                yield "[+] Auto-provisioning Jellyfin account & media libraries (zero-touch)...\n"
+                try:
+                    import bootstrapper
+                    rep = bootstrapper.run_auto_bootstrap(async_mode=False, targets={'jellyfin'}, wait_seconds=45)
+                    jf_res = (rep or {}).get("services", {}).get("jellyfin", {})
+                    if jf_res.get("changes"):
+                        changes_str = ", ".join(jf_res["changes"])
+                        jf_user = jf_res.get("username", "admin")
+                        yield f"[✓] Jellyfin hazır! ({changes_str} · kullanıcı: {jf_user})\n"
+                    elif jf_res.get("online"):
+                        yield "[✓] Jellyfin kütüphaneleri ve hesabı hazır.\n"
+                except Exception:
+                    pass
+                _maybe_sync_bazarr_media_server()
+        elif app_name in ('radarr', 'sonarr', 'bazarr', 'prowlarr', 'jellyseerr'):
             try:
-                import media_watcher
-                media_watcher.trigger_plex_full_scan_on_startup()
+                import bootstrapper
+                bootstrapper.run_auto_bootstrap(async_mode=True, targets={app_name}, wait_seconds=40)
             except Exception:
                 pass
-        elif app_name in ('radarr', 'sonarr'):
-            try:
-                import media_watcher
-                media_watcher.trigger_import_list_sync_on_startup(app_name)
-            except Exception:
-                pass
+            if app_name in ('radarr', 'sonarr'):
+                try:
+                    import media_watcher
+                    media_watcher.trigger_import_list_sync_on_startup(app_name)
+                except Exception:
+                    pass
         yield f"\n[✓] '{app_name.upper()}' STARTED SUCCESSFULLY!\n"
     else:
         yield f"[X] Unknown service: {app_name}\n"
@@ -767,23 +905,20 @@ def start_single_app(app_name):
 
 def stop_single_app(app_name):
     """Selectively stops a single application container."""
-    if app_name == 'plex':
+    if app_name in ('plex', 'jellyfin'):
         remove_mode_state_file('video')
     for log in ensure_podman_machine():
         yield log
 
+    rt_cli = container_runtime.cli()
     container_name = f"media_center_{app_name}"
     yield f"[-] Stopping '{app_name.upper()}' service ({container_name})...\n"
-    for log in run_command_generator(f'podman stop {container_name}'):
+    for log in run_command_generator(f'{rt_cli} stop {container_name}'):
         yield log
     if app_name == 'plex':
-        chk = subprocess.run(
-            ['podman', 'ps', '-q', '--filter', 'name=^media_center_plextraktsync$'],
-            capture_output=True, text=True, **subproc_kwargs()
-        )
-        if chk.returncode == 0 and chk.stdout.strip():
+        if 'media_center_plextraktsync' in container_runtime.list_running_containers('media_center_plextraktsync'):
             yield "[-] Stopping PlexTraktSync companion service (media_center_plextraktsync)...\n"
-            for log in run_command_generator('podman stop media_center_plextraktsync'):
+            for log in run_command_generator(f'{rt_cli} stop media_center_plextraktsync'):
                 yield log
     for log in release_external_mounts_with_logs():
         yield log

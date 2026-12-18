@@ -1,0 +1,17 @@
+# Bazarr Reference Configuration Template
+# On first container boot, Bazarr generates config/config/config.yaml with a unique API key,
+# and PodMedia (app/bootstrapper.py) automatically wires Radarr, Sonarr, tr/en language profiles,
+# and free zero-login subtitle providers via Bazarr's REST API.
+auth:
+  type: null
+general:
+  use_radarr: false
+  use_sonarr: false
+  utf8_encode: true
+  enabled_providers:
+    - embeddedsubtitles
+    - bsplayer
+    - yifysubtitles
+    - subf2m
+    - subtitlecat
+    - subvault

@@ -11,1199 +11,9 @@
     <link rel="shortcut icon" href="/favicon.ico">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-    <style>
-        /* =========================================================
-           DESIGN TOKENS — Soft Light (Default) & Calm Dark
-           ========================================================= */
-        :root,
-        [data-theme="light"] {
-            --bg-page: #f5f7fb;
-            --bg-surface: #ffffff;
-            --bg-subtle: #f8fafc;
-            --bg-hover: #f1f5f9;
-            --text-primary: #0f172a;
-            --text-secondary: #475569;
-            --text-muted: #64748b;
-            --border: #e5e9f2;
-            --border-strong: #cbd5e1;
-            --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.03);
-            --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.07);
-            --accent: #4f46e5;
-            --accent-hover: #4338ca;
-            --accent-soft: rgba(79, 70, 229, 0.08);
-            --accent-border: rgba(79, 70, 229, 0.22);
-            --green: #059669;
-            --green-soft: rgba(5, 150, 105, 0.1);
-            --green-border: rgba(5, 150, 105, 0.28);
-            --red: #e11d48;
-            --red-soft: rgba(225, 29, 72, 0.08);
-            --red-border: rgba(225, 29, 72, 0.24);
-            --amber: #d97706;
-            --amber-soft: rgba(217, 119, 6, 0.1);
-            --amber-border: rgba(217, 119, 6, 0.28);
-            --switch-off: #cbd5e1;
-            --terminal-bg: #0f172a;
-            --terminal-text: #7dd3fc;
-            --modal-backdrop: rgba(15, 23, 42, 0.45);
-        }
-
-        [data-theme="dark"] {
-            --bg-page: #141720;
-            --bg-surface: #1c212e;
-            --bg-subtle: #171b26;
-            --bg-hover: #242a3a;
-            --text-primary: #eef2f7;
-            --text-secondary: #cbd5e1;
-            --text-muted: #94a3b8;
-            --border: rgba(148, 163, 184, 0.14);
-            --border-strong: rgba(148, 163, 184, 0.26);
-            --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.25);
-            --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.42);
-            --accent: #818cf8;
-            --accent-hover: #6366f1;
-            --accent-soft: rgba(129, 140, 248, 0.13);
-            --accent-border: rgba(129, 140, 248, 0.3);
-            --green: #34d399;
-            --green-soft: rgba(52, 211, 153, 0.13);
-            --green-border: rgba(52, 211, 153, 0.32);
-            --red: #fb7185;
-            --red-soft: rgba(251, 113, 133, 0.12);
-            --red-border: rgba(251, 113, 133, 0.3);
-            --amber: #fbbf24;
-            --amber-soft: rgba(251, 191, 36, 0.13);
-            --amber-border: rgba(251, 191, 36, 0.3);
-            --switch-off: #334155;
-            --terminal-bg: #0c0f17;
-            --terminal-text: #7dd3fc;
-            --modal-backdrop: rgba(8, 10, 16, 0.72);
-        }
-
-        * {
-            box-sizing: border-box;
-            margin: 0;
-            padding: 0;
-            font-family: 'Inter', system-ui, -apple-system, sans-serif;
-        }
-
-        body {
-            background-color: var(--bg-page);
-            color: var(--text-primary);
-            padding: 18px 20px 48px;
-            max-width: 1020px;
-            margin: 0 auto;
-            min-height: 100vh;
-            overflow-x: hidden;
-            transition: background-color 0.2s ease, color 0.2s ease;
-            -webkit-font-smoothing: antialiased;
-        }
-
-        /* =========================================================
-           APP HEADER SHELL
-           ========================================================= */
-        .app-header {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 12px;
-            padding: 10px 14px;
-            margin-bottom: 18px;
-            background: var(--bg-surface);
-            border: 1px solid var(--border);
-            border-radius: 14px;
-            box-shadow: var(--shadow-sm);
-        }
-
-        .brand-group {
-            display: flex;
-            align-items: center;
-            gap: 14px;
-            min-width: 0;
-        }
-
-        .brand {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            flex-shrink: 0;
-        }
-
-        .brand-logo {
-            width: 34px;
-            height: 34px;
-            border-radius: 9px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            flex-shrink: 0;
-        }
-        .brand-logo img,
-        .brand-logo svg {
-            width: 34px;
-            height: 34px;
-            display: block;
-            border-radius: 9px;
-        }
-
-        .brand h1 {
-            font-size: 1.05rem;
-            font-weight: 700;
-            letter-spacing: -0.02em;
-            white-space: nowrap;
-        }
-
-        .nav-tabs {
-            display: inline-flex;
-            align-items: center;
-            background: var(--bg-subtle);
-            border: 1px solid var(--border);
-            border-radius: 10px;
-            padding: 3px;
-            gap: 2px;
-        }
-
-        .nav-tab {
-            border: none;
-            background: transparent;
-            color: var(--text-muted);
-            font-size: 0.78rem;
-            font-weight: 600;
-            padding: 6px 12px;
-            border-radius: 7px;
-            cursor: pointer;
-            white-space: nowrap;
-            transition: all 0.16s ease;
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-        }
-
-        .nav-tab:hover { color: var(--text-primary); }
-
-        .nav-tab.active {
-            background: var(--bg-surface);
-            color: var(--text-primary);
-            box-shadow: var(--shadow-sm);
-        }
-
-        .tab-badge {
-            font-size: 0.67rem;
-            font-weight: 700;
-            padding: 1px 6px;
-            border-radius: 999px;
-            background: var(--bg-hover);
-            color: var(--text-secondary);
-        }
-
-        .nav-tab.active .tab-badge {
-            background: var(--accent-soft);
-            color: var(--accent);
-        }
-
-        .tab-badge.live {
-            background: var(--green-soft);
-            color: var(--green);
-        }
-
-        .header-right {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            flex-shrink: 0;
-        }
-
-        .header-power {
-            display: flex;
-            align-items: center;
-            gap: 6px;
-        }
-
-        .header-prefs {
-            display: flex;
-            align-items: center;
-            gap: 6px;
-            padding-left: 8px;
-            border-left: 1px solid var(--border);
-            flex-shrink: 0;
-        }
-
-        /* =========================================================
-           SHARED CONTROLS
-           ========================================================= */
-        .btn {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            gap: 5px;
-            padding: 7px 12px;
-            border-radius: 8px;
-            font-size: 0.78rem;
-            font-weight: 600;
-            cursor: pointer;
-            border: 1px solid var(--border);
-            background: var(--bg-subtle);
-            color: var(--text-primary);
-            white-space: nowrap;
-            text-decoration: none;
-            transition: all 0.16s ease;
-        }
-
-        .btn:hover:not(:disabled):not(.disabled-link) {
-            background: var(--bg-hover);
-            border-color: var(--border-strong);
-        }
-
-        .btn:disabled,
-        .btn.disabled-link {
-            opacity: 0.4;
-            pointer-events: none;
-            cursor: not-allowed;
-        }
-
-        .btn-sm { padding: 5px 10px; font-size: 0.74rem; }
-
-        .btn-primary { background: var(--accent); color: #fff; border-color: var(--accent); }
-        .btn-primary:hover:not(:disabled):not(.disabled-link) { background: var(--accent-hover); border-color: var(--accent-hover); color: #fff; }
-
-        .btn-start { background: var(--green-soft); color: var(--green); border-color: var(--green-border); }
-        .btn-start:hover:not(:disabled) { background: var(--green); color: #fff; border-color: var(--green); }
-
-        .btn-stop { background: var(--red-soft); color: var(--red); border-color: var(--red-border); }
-        .btn-stop:hover:not(:disabled) { background: var(--red); color: #fff; border-color: var(--red); }
-
-        .btn-busy { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); cursor: wait; }
-
-        .btn-quit { background: transparent; color: var(--red); border-color: var(--red-border); padding: 7px 10px; }
-        .btn-quit:hover:not(:disabled) { background: var(--red); color: #fff; border-color: var(--red); }
-
-        .btn-sleep { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); }
-        .btn-sleep:hover:not(:disabled) { background: var(--amber); color: #fff; border-color: var(--amber); }
-
-        .btn-wake { background: var(--green-soft); color: var(--green); border-color: var(--green-border); }
-        .btn-wake:hover:not(:disabled) { background: var(--green); color: #fff; border-color: var(--green); }
-
-        .btn-icon-pref {
-            width: 34px;
-            height: 32px;
-            padding: 0;
-            border-radius: 8px;
-            font-size: 0.75rem;
-            font-weight: 700;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            background: var(--bg-subtle);
-            color: var(--text-secondary);
-            border: 1px solid var(--border);
-            cursor: pointer;
-            transition: all 0.16s;
-            flex-shrink: 0;
-        }
-        .btn-icon-pref:hover { border-color: var(--accent-border); color: var(--accent); background: var(--accent-soft); }
-
-        .badge {
-            font-size: 0.7rem;
-            font-weight: 600;
-            padding: 3px 9px;
-            border-radius: 999px;
-            display: inline-flex;
-            align-items: center;
-            gap: 5px;
-            white-space: nowrap;
-        }
-        .badge.on { background: var(--green-soft); color: var(--green); border: 1px solid var(--green-border); }
-        .badge.off { background: var(--bg-subtle); color: var(--text-muted); border: 1px solid var(--border); }
-        .badge.err { background: var(--red-soft); color: var(--red); border: 1px solid var(--red-border); }
-        .badge.busy { background: var(--amber-soft); color: var(--amber); border: 1px solid var(--amber-border); }
-        .badge.info { background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-border); }
-
-        .status-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; display: inline-block; }
-
-        .section-label {
-            font-size: 0.74rem;
-            font-weight: 700;
-            text-transform: uppercase;
-            letter-spacing: 0.08em;
-            color: var(--text-muted);
-            margin-bottom: 10px;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 8px;
-        }
-
-        /* =========================================================
-           VIEW SWITCHING
-           ========================================================= */
-        .view-panel { display: none; }
-        .view-panel.active { display: block; }
-
-        /* =========================================================
-           1. OVERVIEW (Unified Media Hub)
-           ========================================================= */
-        .grid-3 {
-            display: grid;
-            grid-template-columns: repeat(3, minmax(0, 1fr));
-            gap: 14px;
-            margin-bottom: 20px;
-        }
-
-        .hub-card {
-            background: var(--bg-surface);
-            border: 1px solid var(--border);
-            border-radius: 14px;
-            box-shadow: var(--shadow-sm);
-            display: flex;
-            flex-direction: column;
-            justify-content: space-between;
-            overflow: hidden;
-            transition: border-color 0.2s, box-shadow 0.2s;
-        }
-
-        .hub-card:hover { border-color: var(--border-strong); box-shadow: var(--shadow-md); }
-        .hub-card.is-active { border-color: var(--green-border); }
-
-        .hub-card-body {
-            padding: 16px;
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
-            flex: 1;
-        }
-
-        .hub-card-top {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 10px;
-        }
-
-        .icon-box {
-            width: 38px;
-            height: 38px;
-            border-radius: 10px;
-            background: var(--bg-subtle);
-            border: 1px solid var(--border);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 1.15rem;
-            flex-shrink: 0;
-        }
-
-        .hub-card.is-active .icon-box {
-            background: var(--green-soft);
-            border-color: var(--green-border);
-        }
-
-        .hub-title { font-size: 0.98rem; font-weight: 700; letter-spacing: -0.015em; }
-        .hub-desc { font-size: 0.78rem; color: var(--text-muted); line-height: 1.45; min-height: 2.8em; }
-        .hub-meta-line {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 8px;
-            flex-wrap: wrap;
-            padding-top: 2px;
-        }
-        .hub-stat {
-            font-size: 0.74rem;
-            font-weight: 600;
-            color: var(--text-secondary);
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            max-width: 100%;
-        }
-        .hub-stat.live-dl {
-            color: var(--accent);
-        }
-
-        .hub-card-footer {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 8px;
-            padding: 10px 14px;
-            background: var(--bg-subtle);
-            border-top: 1px solid var(--border);
-        }
-
-        /* =========================================================
-           COMPACT STORAGE SUMMARY CARD (Zero Duplication)
-           ========================================================= */
-        .storage-hero {
-            background: var(--bg-surface);
-            border: 1px solid var(--border);
-            border-radius: 14px;
-            box-shadow: var(--shadow-sm);
-            padding: 13px 16px;
-            margin-bottom: 16px;
-            display: flex;
-            flex-direction: column;
-            gap: 9px;
-            transition: border-color 0.2s;
-        }
-        .storage-hero.is-connected { border-color: var(--green-border); }
-
-        .storage-row-top {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 10px;
-            flex-wrap: wrap;
-        }
-
-        .storage-id {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            font-size: 0.92rem;
-            font-weight: 700;
-            flex-wrap: wrap;
-        }
-
-        .storage-cap-summary {
-            font-size: 0.76rem;
-            color: var(--text-secondary);
-            white-space: nowrap;
-        }
-        .storage-cap-summary b { color: var(--text-primary); }
-
-        .capacity-bar {
-            height: 6px;
-            background: var(--bg-hover);
-            border-radius: 999px;
-            overflow: hidden;
-        }
-
-        .capacity-fill {
-            height: 100%;
-            width: 0%;
-            background: linear-gradient(90deg, var(--accent), var(--green));
-            border-radius: 999px;
-            transition: width 0.4s ease;
-        }
-
-        .capacity-fill.warn {
-            background: linear-gradient(90deg, var(--amber), var(--red));
-        }
-
-        .storage-row-bottom {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 10px;
-            flex-wrap: wrap;
-        }
-
-        .archive-text {
-            font-size: 0.78rem;
-            color: var(--text-muted);
-            line-height: 1.4;
-        }
-        .archive-text b { color: var(--text-primary); }
-
-        .settings-group-title {
-            font-size: 0.72rem;
-            font-weight: 700;
-            text-transform: uppercase;
-            letter-spacing: 0.07em;
-            color: var(--text-muted);
-            margin-bottom: -4px;
-            padding-top: 4px;
-        }
-
-        .settings-actions {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            flex-wrap: wrap;
-        }
-
-        /* Compact Ecosystem & Automation List */
-        .eco-row {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 12px;
-            padding: 12px 16px;
-            border-bottom: 1px solid var(--border);
-            flex-wrap: wrap;
-        }
-        .eco-row:last-child { border-bottom: none; }
-
-        .eco-left {
-            display: flex;
-            align-items: center;
-            gap: 11px;
-            min-width: 0;
-            flex: 1 1 220px;
-        }
-
-        .eco-title {
-            font-size: 0.86rem;
-            font-weight: 600;
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            flex-wrap: wrap;
-        }
-
-        .eco-sub {
-            font-size: 0.75rem;
-            color: var(--text-muted);
-            margin-top: 2px;
-        }
-        .eco-sub b { color: var(--text-primary); font-weight: 600; }
-
-        .eco-actions {
-            display: flex;
-            align-items: center;
-            gap: 7px;
-            flex-wrap: wrap;
-        }
-
-        .music-stats-grid {
-            display: grid;
-            grid-template-columns: repeat(5, minmax(0, 1fr));
-            gap: 10px;
-            padding: 14px 16px;
-        }
-
-        .music-stat-tile {
-            background: var(--bg-subtle);
-            border: 1px solid var(--border);
-            border-radius: 10px;
-            padding: 10px 12px;
-            display: flex;
-            flex-direction: column;
-            gap: 3px;
-        }
-
-        .music-stat-val {
-            font-size: 1rem;
-            font-weight: 700;
-            color: var(--text-primary);
-            letter-spacing: -0.01em;
-        }
-
-        .music-stat-lbl {
-            font-size: 0.7rem;
-            color: var(--text-muted);
-            font-weight: 500;
-        }
-
-        @media (max-width: 720px) {
-            .music-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-        }
-
-        /* Admin Settings Form (Collapsible Expert Section) */
-        .settings-accordion {
-            overflow: hidden;
-        }
-
-        .settings-accordion > summary {
-            list-style: none;
-            cursor: pointer;
-            user-select: none;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 12px;
-            padding: 13px 16px;
-            background: var(--bg-subtle);
-            transition: background-color 0.15s ease;
-        }
-        .settings-accordion > summary::-webkit-details-marker { display: none; }
-        .settings-accordion > summary:hover { background: var(--bg-hover); }
-        .settings-accordion[open] > summary { border-bottom: 1px solid var(--border); }
-
-        .settings-summary-left {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            min-width: 0;
-            flex-wrap: wrap;
-        }
-
-        .settings-summary-sub {
-            font-size: 0.74rem;
-            color: var(--text-muted);
-            font-weight: 400;
-        }
-
-        .settings-chevron {
-            font-size: 0.85rem;
-            color: var(--text-muted);
-            transition: transform 0.2s ease;
-            flex-shrink: 0;
-        }
-        .settings-accordion[open] .settings-chevron {
-            transform: rotate(180deg);
-            color: var(--accent);
-        }
-
-        .settings-body {
-            padding: 16px;
-            display: flex;
-            flex-direction: column;
-            gap: 16px;
-        }
-
-        .settings-grid {
-            display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 12px 16px;
-        }
-
-        .field {
-            display: flex;
-            flex-direction: column;
-            gap: 5px;
-        }
-
-        .field label {
-            font-size: 0.75rem;
-            font-weight: 600;
-            color: var(--text-secondary);
-        }
-
-        .field input[type="text"],
-        .field input[type="number"],
-        .field select {
-            background: var(--bg-subtle);
-            border: 1px solid var(--border);
-            border-radius: 8px;
-            padding: 8px 11px;
-            font-size: 0.82rem;
-            color: var(--text-primary);
-            outline: none;
-            transition: border-color 0.15s, box-shadow 0.15s;
-        }
-
-        .field input:focus,
-        .field select:focus {
-            border-color: var(--accent);
-            box-shadow: 0 0 0 3px var(--accent-soft);
-        }
-
-        .field-toggle {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 10px;
-            padding: 9px 12px;
-            background: var(--bg-subtle);
-            border: 1px solid var(--border);
-            border-radius: 8px;
-        }
-
-        .field-toggle span {
-            font-size: 0.8rem;
-            font-weight: 500;
-            color: var(--text-primary);
-        }
-
-        .settings-footer {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 10px;
-            flex-wrap: wrap;
-            padding-top: 12px;
-            border-top: 1px solid var(--border);
-        }
-
-        .settings-msg {
-            font-size: 0.78rem;
-            font-weight: 500;
-            color: var(--text-muted);
-        }
-
-        @media (max-width: 700px) {
-            .settings-grid { grid-template-columns: 1fr; }
-        }
-
-        .card-action-btn {
-            font-size: 0.76rem;
-            font-weight: 600;
-            color: var(--accent);
-            background: var(--accent-soft);
-            border: 1px solid var(--accent-border);
-            border-radius: 7px;
-            padding: 5px 10px;
-            text-decoration: none;
-            cursor: pointer;
-            display: inline-flex;
-            align-items: center;
-            gap: 4px;
-            transition: all 0.15s;
-            white-space: nowrap;
-        }
-        .card-action-btn:hover:not(:disabled):not(.disabled-link) {
-            background: var(--accent);
-            color: #fff;
-            border-color: var(--accent);
-        }
-        .card-action-btn:disabled,
-        .card-action-btn.disabled-link {
-            opacity: 0.36;
-            pointer-events: none;
-            cursor: default;
-        }
-
-        /* Live Active Downloads Card on Overview */
-        .panel-box {
-            background: var(--bg-surface);
-            border: 1px solid var(--border);
-            border-radius: 14px;
-            box-shadow: var(--shadow-sm);
-            overflow: hidden;
-            margin-bottom: 20px;
-        }
-
-        .panel-header {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 10px;
-            padding: 12px 16px;
-            background: var(--bg-subtle);
-            border-bottom: 1px solid var(--border);
-            flex-wrap: wrap;
-        }
-
-        .panel-title {
-            font-size: 0.86rem;
-            font-weight: 700;
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-
-        .dl-row {
-            padding: 11px 16px;
-            border-bottom: 1px solid var(--border);
-            display: flex;
-            flex-direction: column;
-            gap: 6px;
-        }
-        .dl-row:last-child { border-bottom: none; }
-
-        .dl-top {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 12px;
-        }
-
-        .dl-name {
-            font-size: 0.83rem;
-            font-weight: 600;
-            color: var(--text-primary);
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-            min-width: 0;
-        }
-
-        .dl-meta {
-            font-size: 0.74rem;
-            color: var(--text-muted);
-            white-space: nowrap;
-            flex-shrink: 0;
-        }
-
-        .mini-bar {
-            height: 5px;
-            background: var(--bg-hover);
-            border-radius: 999px;
-            overflow: hidden;
-        }
-
-        .mini-bar-fill {
-            height: 100%;
-            background: var(--accent);
-            border-radius: 999px;
-            transition: width 0.35s ease;
-        }
-        .mini-bar-fill.done { background: var(--green); }
-
-        /* Connected Integrations Cards */
-        .integration-meta {
-            font-size: 0.77rem;
-            color: var(--text-muted);
-            line-height: 1.4;
-        }
-        .integration-meta b { color: var(--text-primary); font-weight: 600; }
-
-        /* =========================================================
-           2. LIBRARY & DOWNLOADS VIEW (Unified Media Manager)
-           ========================================================= */
-        .search-hero {
-            background: var(--bg-surface);
-            border: 1px solid var(--border);
-            border-radius: 14px;
-            padding: 14px 16px;
-            margin-bottom: 16px;
-            box-shadow: var(--shadow-sm);
-        }
-
-        .search-form {
-            display: flex;
-            gap: 8px;
-            align-items: center;
-            flex-wrap: wrap;
-        }
-
-        .search-input {
-            flex: 1 1 240px;
-            background: var(--bg-subtle);
-            border: 1px solid var(--border);
-            border-radius: 9px;
-            padding: 9px 13px;
-            font-size: 0.86rem;
-            color: var(--text-primary);
-            outline: none;
-            transition: border-color 0.16s, box-shadow 0.16s;
-        }
-
-        .search-input:focus {
-            border-color: var(--accent);
-            box-shadow: 0 0 0 3px var(--accent-soft);
-        }
-
-        .search-select {
-            background: var(--bg-subtle);
-            border: 1px solid var(--border);
-            border-radius: 9px;
-            padding: 9px 10px;
-            font-size: 0.82rem;
-            color: var(--text-primary);
-            outline: none;
-            cursor: pointer;
-        }
-
-        .search-results {
-            display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 10px;
-            margin-top: 14px;
-            padding-top: 14px;
-            border-top: 1px solid var(--border);
-        }
-
-        .result-card {
-            display: flex;
-            gap: 12px;
-            padding: 10px;
-            background: var(--bg-subtle);
-            border: 1px solid var(--border);
-            border-radius: 10px;
-            align-items: flex-start;
-        }
-
-        .result-poster {
-            width: 48px;
-            height: 72px;
-            border-radius: 6px;
-            object-fit: cover;
-            background: var(--bg-hover);
-            flex-shrink: 0;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 1.2rem;
-            color: var(--text-muted);
-        }
-
-        .result-info { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; }
-        .result-title { font-size: 0.85rem; font-weight: 700; }
-        .result-overview { font-size: 0.72rem; color: var(--text-muted); line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-
-        .filter-bar {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 10px;
-            flex-wrap: wrap;
-        }
-
-        .chip-group {
-            display: flex;
-            align-items: center;
-            gap: 6px;
-            flex-wrap: wrap;
-        }
-
-        .chip {
-            border: 1px solid var(--border);
-            background: var(--bg-surface);
-            color: var(--text-secondary);
-            font-size: 0.74rem;
-            font-weight: 600;
-            padding: 5px 10px;
-            border-radius: 999px;
-            cursor: pointer;
-            transition: all 0.15s;
-        }
-
-        .chip:hover { border-color: var(--border-strong); color: var(--text-primary); }
-        .chip.active { background: var(--accent); color: #fff; border-color: var(--accent); }
-
-        .lib-filter-input {
-            background: var(--bg-surface);
-            border: 1px solid var(--border);
-            border-radius: 8px;
-            padding: 5px 10px;
-            font-size: 0.78rem;
-            color: var(--text-primary);
-            outline: none;
-            width: 190px;
-        }
-        .lib-filter-input:focus { border-color: var(--accent); }
-
-        .lib-list {
-            max-height: 460px;
-            overflow-y: auto;
-        }
-
-        .lib-row {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 12px;
-            padding: 9px 16px;
-            border-bottom: 1px solid var(--border);
-        }
-        .lib-row:last-child { border-bottom: none; }
-        .lib-row:hover { background: var(--bg-subtle); }
-
-        .lib-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
-        .lib-thumb {
-            width: 30px;
-            height: 44px;
-            border-radius: 5px;
-            object-fit: cover;
-            background: var(--bg-hover);
-            flex-shrink: 0;
-        }
-        .lib-title { font-size: 0.85rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .lib-sub { font-size: 0.72rem; color: var(--text-muted); margin-top: 1px; }
-        .lib-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-
-        .empty-state {
-            padding: 28px 16px;
-            text-align: center;
-            color: var(--text-muted);
-            font-size: 0.84rem;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            gap: 10px;
-        }
-
-        .tools-strip {
-            display: flex;
-            align-items: center;
-            gap: 6px;
-            flex-wrap: wrap;
-        }
-
-        /* =========================================================
-           3. ADMIN / SYSTEM VIEW
-           ========================================================= */
-        .service-row {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 12px;
-            padding: 11px 16px;
-            border-bottom: 1px solid var(--border);
-            transition: background-color 0.14s;
-        }
-        .service-row:last-child { border-bottom: none; }
-        .service-row:hover { background: var(--bg-subtle); }
-
-        .svc-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
-        .svc-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--border-strong); flex-shrink: 0; }
-        .svc-dot.on { background: var(--green); box-shadow: 0 0 0 3px var(--green-soft); }
-        .svc-dot.busy { background: var(--amber); }
-        .svc-name { font-size: 0.86rem; font-weight: 600; }
-        .svc-role { font-size: 0.73rem; color: var(--text-muted); margin-top: 1px; }
-        .svc-port { font-family: 'JetBrains Mono', monospace; font-size: 0.7rem; color: var(--text-muted); background: var(--bg-subtle); border: 1px solid var(--border); padding: 2px 6px; border-radius: 5px; }
-        .svc-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-
-        /* =========================================================
-           TOGGLE SWITCH
-           ========================================================= */
-        .switch { position: relative; display: inline-block; width: 42px; height: 24px; flex-shrink: 0; }
-        .switch.sm { width: 38px; height: 21px; }
-        .switch input { opacity: 0; width: 0; height: 0; }
-        .slider { position: absolute; cursor: pointer; inset: 0; background-color: var(--switch-off); transition: 0.2s ease; border-radius: 999px; }
-        .slider:before { position: absolute; content: ""; height: 18px; width: 18px; left: 3px; bottom: 3px; background-color: #fff; transition: 0.2s ease; border-radius: 50%; box-shadow: 0 1px 3px rgba(0,0,0,0.25); }
-        .switch.sm .slider:before { height: 15px; width: 15px; }
-        input:checked + .slider { background-color: var(--green); }
-        input:checked + .slider:before { transform: translateX(18px); }
-        .switch.sm input:checked + .slider:before { transform: translateX(17px); }
-        input:disabled + .slider { opacity: 0.4; cursor: not-allowed; }
-
-        /* =========================================================
-           MODALS & FLOATING TRANSFER BAR
-           ========================================================= */
-        .modal-overlay {
-            position: fixed;
-            inset: 0;
-            background: var(--modal-backdrop);
-            backdrop-filter: blur(4px);
-            -webkit-backdrop-filter: blur(4px);
-            display: none;
-            justify-content: center;
-            align-items: center;
-            z-index: 1000;
-            padding: 16px;
-        }
-
-        .modal {
-            background: var(--bg-surface);
-            border: 1px solid var(--border);
-            border-radius: 14px;
-            width: 100%;
-            max-width: 620px;
-            max-height: 90vh;
-            overflow-y: auto;
-            box-shadow: var(--shadow-md);
-            display: flex;
-            flex-direction: column;
-        }
-
-        .modal-header {
-            padding: 14px 18px;
-            border-bottom: 1px solid var(--border);
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            background: var(--bg-subtle);
-        }
-
-        .modal-title { font-weight: 600; font-size: 0.94rem; display: flex; align-items: center; gap: 8px; }
-        .btn-close-modal { background: transparent; border: none; color: var(--text-muted); font-size: 1.1rem; cursor: pointer; padding: 4px 8px; border-radius: 6px; }
-        .btn-close-modal:hover { color: var(--text-primary); background: var(--bg-hover); }
-
-        .progress-bar-bg { height: 5px; background: var(--border); width: 100%; overflow: hidden; }
-        .progress-bar-fill { height: 100%; background: var(--accent); width: 0%; transition: width 0.3s ease; }
-
-        .terminal {
-            background: var(--terminal-bg);
-            color: var(--terminal-text);
-            font-family: 'JetBrains Mono', monospace;
-            font-size: 0.8rem;
-            padding: 14px 16px;
-            height: 250px;
-            overflow-y: auto;
-            white-space: pre-wrap;
-            line-height: 1.5;
-        }
-
-        .disk-item {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            padding: 12px 14px;
-            background: var(--bg-subtle);
-            border: 1px solid var(--border);
-            border-radius: 10px;
-            gap: 10px;
-        }
-        .disk-item.active { border-color: var(--green-border); background: var(--green-soft); }
-        .disk-item-info { display: flex; align-items: center; gap: 12px; min-width: 0; }
-        .disk-item-icon { font-size: 1.35rem; }
-        .disk-item-name { font-weight: 600; font-size: 0.9rem; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-        .disk-item-sub { font-size: 0.76rem; color: var(--text-muted); margin-top: 2px; }
-
-        .btn-select-action { background: var(--accent); color: #fff; border: none; padding: 7px 14px; font-size: 0.8rem; font-weight: 600; border-radius: 7px; cursor: pointer; white-space: nowrap; }
-        .btn-select-action:hover { background: var(--accent-hover); }
-        .btn-select-action.selected { background: var(--green-soft); color: var(--green); border: 1px solid var(--green-border); cursor: default; }
-
-        .transfer-floating {
-            position: fixed;
-            bottom: 20px;
-            right: 20px;
-            background: var(--bg-surface);
-            border: 1px solid var(--accent-border);
-            border-radius: 12px;
-            padding: 11px 16px;
-            box-shadow: var(--shadow-md);
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            z-index: 999;
-            cursor: pointer;
-            animation: slideUp 0.25s ease;
-        }
-        @keyframes slideUp { from { transform: translateY(16px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
-        .floating-content { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
-        .floating-content > div:last-child { min-width: 0; overflow: hidden; }
-        .floating-spinner { width: 16px; height: 16px; border: 2px solid var(--accent); border-top-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite; flex-shrink: 0; }
-        @keyframes spin { to { transform: rotate(360deg); } }
-        .floating-title { font-size: 0.84rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .floating-meta { font-size: 0.74rem; color: var(--text-muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-        .transfer-body { padding: 18px; display: flex; flex-direction: column; gap: 14px; }
-        .transfer-section { display: flex; flex-direction: column; gap: 6px; }
-        .t-row { display: flex; justify-content: space-between; align-items: center; font-size: 0.84rem; gap: 8px; }
-        .t-label { color: var(--text-muted); }
-        .t-val { font-weight: 600; }
-        .file-fill { background: var(--green) !important; }
-        .t-metrics-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-        .t-metric-card { background: var(--bg-subtle); border: 1px solid var(--border); padding: 10px; border-radius: 8px; text-align: center; }
-        .t-metric-lbl { font-size: 0.68rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em; }
-        .t-metric-val { font-size: 0.96rem; font-weight: 700; color: var(--accent); margin-top: 4px; }
-        .t-status-msg { background: var(--terminal-bg); color: #94a3b8; padding: 10px 12px; border-radius: 8px; font-family: 'JetBrains Mono', monospace; font-size: 0.78rem; white-space: pre-wrap; max-height: 70px; overflow-y: auto; }
-        .t-actions { display: flex; gap: 10px; }
-        .btn-t-graceful, .btn-t-immediate { flex: 1; border: none; padding: 10px 12px; border-radius: 8px; font-weight: 600; font-size: 0.84rem; cursor: pointer; }
-        .btn-t-graceful { background: var(--amber); color: #fff; }
-        .btn-t-immediate { background: var(--red); color: #fff; }
-        .btn-t-graceful:disabled, .btn-t-immediate:disabled { opacity: 0.45; cursor: not-allowed; }
-
-        /* =========================================================
-           RESPONSIVE
-           ========================================================= */
-        @media (max-width: 880px) {
-            body { padding: 12px 12px 34px; }
-            .app-header { flex-wrap: wrap; gap: 10px; padding: 12px 14px; }
-            .brand-group { width: 100%; justify-content: space-between; }
-            .header-right { width: 100%; justify-content: space-between; padding-top: 10px; border-top: 1px solid var(--border); }
-            .header-prefs { border-left: none; padding-left: 0; }
-            .grid-3 { grid-template-columns: 1fr; gap: 12px; }
-            .hub-desc { min-height: auto; }
-            .search-results { grid-template-columns: 1fr; }
-            .transfer-floating { left: 12px; right: 12px; bottom: 12px; }
-        }
-
-        @media (max-width: 540px) {
-            body { padding: 10px 10px 28px; }
-            .brand-group { flex-wrap: wrap; gap: 8px; }
-            .nav-tabs { width: 100%; }
-            .nav-tab { flex: 1; justify-content: center; padding: 6px 6px; font-size: 0.75rem; }
-            .header-power { flex: 1; flex-wrap: wrap; }
-            .header-power > .btn { flex: 1 1 auto; }
-            .lib-filter-input { width: 100%; }
-            .svc-port { display: none; }
-            .service-row { flex-wrap: wrap; gap: 8px; }
-            .svc-right { margin-left: auto; }
-            .modal-overlay { padding: 10px; }
-            .transfer-body { padding: 14px; gap: 12px; }
-            .t-row { flex-wrap: wrap; font-size: 0.8rem; }
-            .t-metrics-grid { grid-template-columns: repeat(2, 1fr); }
-            .t-metrics-grid .t-metric-card:last-child { grid-column: span 2; }
-            .t-actions { flex-direction: column; gap: 8px; }
-            .disk-item { flex-direction: column; align-items: stretch; }
-            .btn-select-action { width: 100%; text-align: center; padding: 9px 12px; }
-            .terminal { height: 200px; font-size: 0.74rem; }
-        }
-    </style>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/web/base.css?v=1.0.3">
+    <link rel="stylesheet" href="/web/v1_extensions.css?v=1.0.3">
 </head>
 <body>
 
@@ -1212,29 +22,25 @@
         <div class="brand-group">
             <div class="brand">
                 <div class="brand-logo"><img src="/favicon.svg" alt="PodMedia"></div>
-                <h1>PodMedia</h1>
+                <h1>PodMedia <span class="brand-ver">v1.0</span></h1>
             </div>
             <nav class="nav-tabs" role="tablist">
                 <button class="nav-tab active" id="tab-overview" onclick="switchView('overview')" data-i18n="tabOverview">Ana Sayfa</button>
-                <button class="nav-tab" id="tab-library" onclick="switchView('library')">
-                    <span data-i18n="tabLibrary">Kütüphane</span>
-                    <span class="tab-badge" id="tab-dl-badge" style="display: none;">0</span>
-                </button>
                 <button class="nav-tab" id="tab-admin" onclick="switchView('admin')">
                     <span data-i18n="tabAdmin">Yönetim</span>
-                    <span class="tab-badge" id="tab-services-count">0/9</span>
+                    <span class="tab-badge" id="tab-services-count">0/0</span>
                 </button>
             </nav>
         </div>
 
         <div class="header-right">
             <div class="header-power">
-                <button id="start-all-btn" class="btn btn-start" onclick="triggerAction('start-all', '')">▶️ Başlat</button>
-                <button id="stop-all-btn" class="btn btn-stop" onclick="triggerAction('stop-all', '')">🛑 Durdur</button>
-                <button id="quit-podmedia-btn" class="btn btn-quit" onclick="quitPodMedia()">⏻ Kapat</button>
+                <button id="start-all-btn" class="btn btn-start" onclick="triggerAction('start-all', '')">Başlat</button>
+                <button id="stop-all-btn" class="btn btn-stop" onclick="triggerAction('stop-all', '')">Durdur</button>
+                <button id="quit-podmedia-btn" class="btn btn-quit" onclick="quitPodMedia()">Kapat</button>
             </div>
             <div class="header-prefs">
-                <button id="theme-toggle-btn" class="btn-icon-pref" onclick="toggleTheme()" title="Tema / Theme">🌙</button>
+                <button id="theme-toggle-btn" class="btn-icon-pref" onclick="toggleTheme()" title="Tema / Theme" aria-label="Toggle theme"></button>
                 <button id="lang-toggle-btn" class="btn-icon-pref" onclick="toggleLanguage()" title="Dil / Language">TR</button>
             </div>
         </div>
@@ -1245,13 +51,15 @@
          ========================================================= -->
     <main class="view-panel active" id="view-overview">
 
-        <!-- 1. THREE CORE MEDIA MODES -->
-        <div class="grid-3">
+        <!-- 1. CORE MEDIA MODES (Dynamic 1/2/3-card grid based on enabled modules) -->
+        <div class="grid-modes" id="home-modes-grid">
             <!-- Video & Cinema -->
             <div class="hub-card" id="mode-card-video">
                 <div class="hub-card-body">
                     <div class="hub-card-top">
-                        <div class="icon-box">🎬</div>
+                        <div class="icon-box" aria-hidden="true">
+                            <svg class="ui-ico lg" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M10 9.5l5 2.5-5 2.5V9.5z" fill="currentColor" stroke="none"/></svg>
+                        </div>
                         <label class="switch">
                             <input type="checkbox" id="group-video-toggle" onchange="triggerAction('toggle-group', 'video')">
                             <span class="slider"></span>
@@ -1268,22 +76,24 @@
                 </div>
                 <div class="hub-card-footer">
                     <a href="#" data-port="32400" data-path="/web" data-protocol="http" target="_blank" class="card-action-btn disabled-link" id="quick-plex-link" data-i18n="openPlayer">Oynatıcıyı Aç ↗</a>
-                    <a href="https://app.plex.tv/desktop/#!/watchlist" target="_blank" class="btn btn-sm">Watchlist ↗</a>
+                    <a href="https://app.plex.tv/desktop/#!/watchlist" target="_blank" class="btn btn-sm" id="quick-watchlist-link">Watchlist ↗</a>
                 </div>
             </div>
 
-            <!-- Library & Auto Downloads -->
+            <!-- Auto Downloads -->
             <div class="hub-card" id="mode-card-downloads">
                 <div class="hub-card-body">
                     <div class="hub-card-top">
-                        <div class="icon-box">📥</div>
+                        <div class="icon-box" aria-hidden="true">
+                            <svg class="ui-ico lg" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/></svg>
+                        </div>
                         <label class="switch">
                             <input type="checkbox" id="group-downloads-toggle" onchange="triggerAction('toggle-group', 'downloads')">
                             <span class="slider"></span>
                         </label>
                     </div>
                     <div>
-                        <div class="hub-title" data-i18n="modeDownload">Kütüphane & İndirme</div>
+                        <div class="hub-title" data-i18n="modeDownload">İndirme Otomasyonu</div>
                         <div class="hub-desc" data-i18n="modeDownloadDesc">İzleme listendeki film ve dizileri otomatik bulup indirir.</div>
                     </div>
                     <div class="hub-meta-line">
@@ -1292,7 +102,7 @@
                     </div>
                 </div>
                 <div class="hub-card-footer">
-                    <button class="card-action-btn" onclick="switchView('library')" data-i18n="openLibrary">Kütüphaneyi Aç →</button>
+                    <button class="card-action-btn" onclick="openAdminSection('svc-group-downloads')" data-i18n="manageBtn">Servisleri Yönet →</button>
                     <span class="hub-stat live-dl" id="overview-dl-pill"></span>
                 </div>
             </div>
@@ -1301,7 +111,9 @@
             <div class="hub-card" id="mode-card-music">
                 <div class="hub-card-body">
                     <div class="hub-card-top">
-                        <div class="icon-box">🎵</div>
+                        <div class="icon-box" aria-hidden="true">
+                            <svg class="ui-ico lg" viewBox="0 0 24 24"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3z"/><path d="M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>
+                        </div>
                         <label class="switch">
                             <input type="checkbox" id="group-music-toggle" onchange="triggerAction('toggle-group', 'music')">
                             <span class="slider"></span>
@@ -1309,7 +121,7 @@
                     </div>
                     <div>
                         <div class="hub-title" data-i18n="modeMusic">Müzik Arşivi</div>
-                        <div class="hub-desc" data-i18n="modeMusicDesc">Plexamp dinlemelerine göre müzik keşfet, parça veya albüm indir ve arşivle.</div>
+                        <div class="hub-desc" id="mode-music-desc" data-i18n="modeMusicDesc">Harici disk uyurken dinle, Aurral & Slskd ile FLAC müzik keşfet ve indir.</div>
                     </div>
                     <div class="hub-meta-line">
                         <span class="badge off" id="group-music-badge"><span class="status-dot"></span><span id="group-music-text">...</span></span>
@@ -1322,11 +134,24 @@
             </div>
         </div>
 
+        <!-- 1b. COMPACT ACTIVE DOWNLOADS STRIP (Only visible when downloads are actively running) -->
+        <div class="live-dl-strip" id="home-live-downloads" style="display: none;">
+            <div class="live-dl-strip-top">
+                <div class="live-dl-strip-title" id="home-live-dl-title">Aktif İndirmeler</div>
+                <div class="tools-strip">
+                    <a href="#" data-port="8080" target="_blank" class="btn btn-sm" id="home-dl-qbit-link">qBittorrent ↗</a>
+                </div>
+            </div>
+            <div id="home-live-dl-rows" style="display: flex; flex-direction: column; gap: 6px;"></div>
+        </div>
+
         <!-- 2. COMPACT EXTERNAL STORAGE SUMMARY (Zero Duplication) -->
         <div class="storage-hero" id="storage-hero">
             <div class="storage-row-top">
                 <div class="storage-id">
-                    <span>💾</span>
+                    <span class="storage-ico-wrap" aria-hidden="true">
+                        <svg class="ui-ico" viewBox="0 0 24 24"><line x1="22" y1="12" x2="2" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" y1="16" x2="6.01" y2="16"/><line x1="10" y1="16" x2="10.01" y2="16"/></svg>
+                    </span>
                     <span id="disk-status-title">Harici Arşiv Diski</span>
                     <span class="badge off" id="disk-badge">...</span>
                 </div>
@@ -1337,15 +162,17 @@
             </div>
             <div class="storage-row-bottom">
                 <div class="archive-text" id="storage-meta">...</div>
-                <button class="btn btn-sm btn-primary" id="transfer-btn" onclick="handleOverviewTransferClick()" style="display: none;" data-i18n="moveToDisk">📦 Diske Aktar</button>
+                <button class="btn btn-sm btn-primary" id="transfer-btn" onclick="handleOverviewTransferClick()" style="display: none;" data-i18n="moveToDisk">Diske Aktar</button>
             </div>
         </div>
 
-        <!-- 3. CONNECTED ECOSYSTEM STRIP (Trakt.tv & Music Ecosystem) -->
+        <!-- 3. CONNECTED ECOSYSTEM STRIP -->
         <div class="panel-box">
-            <div class="eco-row">
+            <div class="eco-row" id="eco-trakt-row">
                 <div class="eco-left">
-                    <div class="icon-box" style="width: 34px; height: 34px; font-size: 1rem;">🎞️</div>
+                    <div class="icon-box" aria-hidden="true">
+                        <svg class="ui-ico" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></svg>
+                    </div>
                     <div style="min-width: 0;">
                         <div class="eco-title">
                             <span>Trakt.tv</span>
@@ -1355,13 +182,15 @@
                     </div>
                 </div>
                 <div class="eco-actions">
-                    <button class="btn btn-sm" id="int-trakt-sync-btn" onclick="syncTraktWatchlistNow()" data-i18n="syncWatchlist">🔄 Watchlist Eşitle</button>
+                    <button class="btn btn-sm" id="int-trakt-sync-btn" onclick="syncTraktWatchlistNow()" data-i18n="syncWatchlist">Watchlist Eşitle</button>
                     <a href="https://trakt.tv/users/me/watchlist" target="_blank" class="btn btn-sm">Trakt ↗</a>
                 </div>
             </div>
-            <div class="eco-row">
+            <div class="eco-row" id="eco-music-row">
                 <div class="eco-left">
-                    <div class="icon-box" style="width: 34px; height: 34px; font-size: 1rem;">🎧</div>
+                    <div class="icon-box" aria-hidden="true">
+                        <svg class="ui-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/><path d="M12 2a10 10 0 0 1 7.07 2.93"/></svg>
+                    </div>
                     <div style="min-width: 0;">
                         <div class="eco-title">
                             <span data-i18n="musicEcoTitle">Müzik Ekosistemi</span>
@@ -1379,119 +208,37 @@
     </main>
 
     <!-- =========================================================
-         VIEW 2: KÜTÜPHANE & İNDİRMELER (Unified Search + Queue + Library)
-         ========================================================= -->
-    <section class="view-panel" id="view-library">
-
-        <!-- Unified Add & Search Bar -->
-        <div class="search-hero">
-            <form class="search-form" onsubmit="event.preventDefault(); searchNewMedia();">
-                <input type="text" id="media-search-input" class="search-input" placeholder="Film veya dizi ara ve tek tıkla kütüphaneye ekle...">
-                <select id="media-search-type" class="search-select">
-                    <option value="all" data-i18n="optAll">Film & Dizi</option>
-                    <option value="movie" data-i18n="optMovies">Sadece Film</option>
-                    <option value="show" data-i18n="optShows">Sadece Dizi</option>
-                </select>
-                <button type="submit" class="btn btn-primary" id="media-search-btn" data-i18n="searchAddBtn">🔍 Ara</button>
-            </form>
-            <div id="search-results-area" style="display: none;"></div>
-        </div>
-
-        <!-- Download Queue Panel -->
-        <div class="panel-box">
-            <div class="panel-header">
-                <div class="panel-title">⬇️ <span data-i18n="queueTitle">İndirme Kuyruğu</span> <span class="badge off" id="lib-dl-badge">0</span></div>
-                <div class="tools-strip">
-                    <a href="#" data-port="8080" target="_blank" class="btn btn-sm disabled-link" id="lib-link-qbit">qBittorrent ↗</a>
-                    <a href="#" data-port="7878" target="_blank" class="btn btn-sm disabled-link" id="lib-link-radarr">Radarr ↗</a>
-                    <a href="#" data-port="8989" target="_blank" class="btn btn-sm disabled-link" id="lib-link-sonarr">Sonarr ↗</a>
-                    <a href="#" data-port="3001" target="_blank" class="btn btn-sm disabled-link" id="lib-link-aurral">Aurral ↗</a>
-                    <a href="#" data-port="5030" target="_blank" class="btn btn-sm disabled-link" id="lib-link-slskd">Slskd ↗</a>
-                </div>
-            </div>
-            <div id="lib-dl-list">
-                <div class="empty-state" data-i18n="loadingText">Yükleniyor...</div>
-            </div>
-        </div>
-
-        <!-- Unified Library List (Movies + Shows) -->
-        <div class="panel-box">
-            <div class="panel-header">
-                <div class="filter-bar" style="width: 100%;">
-                    <div class="chip-group">
-                        <button class="chip active" id="chip-all" onclick="setLibraryFilter('all')">Tümü</button>
-                        <button class="chip" id="chip-movie" onclick="setLibraryFilter('movie')">Filmler</button>
-                        <button class="chip" id="chip-show" onclick="setLibraryFilter('show')">Diziler</button>
-                        <button class="chip" id="chip-missing" onclick="setLibraryFilter('missing')">Arananlar</button>
-                    </div>
-                    <input type="text" id="lib-local-filter" class="lib-filter-input" oninput="renderLibraryList()" placeholder="Kütüphanede filtrele...">
-                </div>
-            </div>
-            <div class="lib-list" id="lib-items-list">
-                <div class="empty-state" data-i18n="loadingText">Yükleniyor...</div>
-            </div>
-        </div>
-
-        <!-- Compact Music Library Summary -->
-        <div class="panel-box">
-            <div class="panel-header">
-                <div class="panel-title">🎵 <span data-i18n="modeMusic">Müzik Arşivi</span> <span class="badge off" id="lib-music-jobs-badge" style="display: none;"></span></div>
-                <div class="tools-strip">
-                    <button class="btn btn-sm" id="lib-music-discovery-btn" onclick="triggerMusicDiscoveryNow()" disabled data-i18n="runMusicDiscoveryBtn">✨ Öneri Listelerini İndir</button>
-                    <a href="#" data-port="3001" target="_blank" class="btn btn-sm disabled-link" id="lib-music-aurral-btn" data-i18n="openMusicHub">Müzik Keşfet ↗</a>
-                </div>
-            </div>
-            <div class="music-stats-grid">
-                <div class="music-stat-tile">
-                    <div class="music-stat-val" id="lib-music-artists">—</div>
-                    <div class="music-stat-lbl" data-i18n="statArtists">Sanatçı</div>
-                </div>
-                <div class="music-stat-tile">
-                    <div class="music-stat-val" id="lib-music-albums">—</div>
-                    <div class="music-stat-lbl" data-i18n="statAlbums">Albüm</div>
-                </div>
-                <div class="music-stat-tile">
-                    <div class="music-stat-val" id="lib-music-tracks">—</div>
-                    <div class="music-stat-lbl" data-i18n="statTracks">Parça</div>
-                </div>
-                <div class="music-stat-tile">
-                    <div class="music-stat-val" id="lib-music-flac">—</div>
-                    <div class="music-stat-lbl" data-i18n="statFlac">FLAC / Kayıpsız</div>
-                </div>
-                <div class="music-stat-tile">
-                    <div class="music-stat-val" id="lib-music-size">—</div>
-                    <div class="music-stat-lbl" data-i18n="statDiskSize">Disk Alanı</div>
-                </div>
-            </div>
-        </div>
-    </section>
-
-    <!-- =========================================================
-         VIEW 3: YÖNETİM (Admin & Granular Service Controls)
+         VIEW 2: YÖNETİM (Clean Services & Single Unified Settings)
          ========================================================= -->
     <section class="view-panel" id="view-admin">
 
         <!-- System Maintenance & Disk Bar -->
         <div class="panel-box">
             <div class="panel-header">
-                <div class="panel-title">🛠️ <span data-i18n="adminSystemTitle">Sistem & Disk Yönetimi</span></div>
+                <div class="panel-title">
+                    <svg class="ui-ico" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+                    <span data-i18n="adminSystemTitle">Sistem & Disk Yönetimi</span>
+                </div>
                 <div class="tools-strip">
-                    <button class="btn btn-sm" id="update-badge" onclick="checkUpdatesNow()">🔄 Güncellemeleri Kontrol Et</button>
-                    <button class="btn btn-sm" onclick="openDiskSelectModal()" data-i18n="diskSelectBtn">⚙️ Disk Seç</button>
-                    <button class="btn btn-sm btn-sleep" id="admin-sleep-btn" onclick="sleepExternalDisk()" style="display: none;" data-i18n="diskSleepBtn">🌙 Diski Uyut</button>
-                    <button class="btn btn-sm btn-wake" id="admin-wake-btn" onclick="wakeExternalDisk()" style="display: none;" data-i18n="diskWakeBtn">⚡ Diski Uyandır</button>
-                    <button class="btn btn-sm btn-primary" id="admin-transfer-btn" onclick="handleOverviewTransferClick()" style="display: none;" data-i18n="moveToDisk">📦 Diske Aktar</button>
+                    <button class="btn btn-sm" id="update-badge" onclick="checkUpdatesNow()">Güncellemeleri Kontrol Et</button>
+                    <button class="btn btn-sm" onclick="openDiskSelectModal()" data-i18n="diskSelectBtn">Disk Seç</button>
+                    <button class="btn btn-sm btn-sleep" id="admin-sleep-btn" onclick="sleepExternalDisk()" style="display: none;" data-i18n="diskSleepBtn">Diski Uyut</button>
+                    <button class="btn btn-sm btn-wake" id="admin-wake-btn" onclick="wakeExternalDisk()" style="display: none;" data-i18n="diskWakeBtn">Diski Uyandır</button>
+                    <button class="btn btn-sm btn-primary" id="admin-transfer-btn" onclick="handleOverviewTransferClick()" style="display: none;" data-i18n="moveToDisk">Diske Aktar</button>
                 </div>
             </div>
         </div>
 
-        <!-- Group 1: Cinema Services -->
+        <!-- Group 1: Cinema Services (Plex or Jellyfin) -->
         <div class="panel-box" id="svc-group-plex">
             <div class="panel-header">
-                <div class="panel-title">🎬 <span data-i18n="modeStream">Sinema & İzleme</span></div>
-                <span class="badge off" id="svc-group-plex-count">0 / 2</span>
+                <div class="panel-title">
+                    <svg class="ui-ico" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M10 9.5l5 2.5-5 2.5V9.5z" fill="currentColor" stroke="none"/></svg>
+                    <span data-i18n="modeStream">Sinema & İzleme</span>
+                </div>
+                <span class="badge off" id="svc-group-plex-count">0 / 1</span>
             </div>
-            <div class="service-row">
+            <div class="service-row" id="svc-row-plex">
                 <div class="svc-left">
                     <span class="svc-dot" id="dot-app-plex"></span>
                     <div>
@@ -1508,7 +255,24 @@
                     </label>
                 </div>
             </div>
-            <div class="service-row">
+            <div class="service-row" id="svc-row-jellyfin" style="display: none;">
+                <div class="svc-left">
+                    <span class="svc-dot" id="dot-app-jellyfin"></span>
+                    <div>
+                        <div class="svc-name">Jellyfin Media Server</div>
+                        <div class="svc-role" id="sub-app-jellyfin">...</div>
+                    </div>
+                </div>
+                <div class="svc-right">
+                    <span class="svc-port">:8096</span>
+                    <a href="#" data-port="8096" data-path="" data-protocol="http" target="_blank" class="btn btn-sm disabled-link" id="link-app-jellyfin" data-i18n="openUi">Aç ↗</a>
+                    <label class="switch sm">
+                        <input type="checkbox" id="app-jellyfin-toggle" onchange="triggerAction('toggle-app', 'jellyfin')">
+                        <span class="slider"></span>
+                    </label>
+                </div>
+            </div>
+            <div class="service-row" id="svc-row-plextraktsync">
                 <div class="svc-left">
                     <span class="svc-dot" id="dot-app-plextraktsync"></span>
                     <div>
@@ -1529,7 +293,10 @@
         <!-- Group 2: Download Services -->
         <div class="panel-box" id="svc-group-downloads">
             <div class="panel-header">
-                <div class="panel-title">📥 <span data-i18n="modeDownload">Kütüphane & İndirme</span></div>
+                <div class="panel-title">
+                    <svg class="ui-ico" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/></svg>
+                    <span data-i18n="modeDownload">Kütüphane & İndirme</span>
+                </div>
                 <span class="badge off" id="svc-group-downloads-count">0 / 5</span>
             </div>
             <div class="service-row">
@@ -1616,12 +383,64 @@
                     </label>
                 </div>
             </div>
+            <div class="service-row" id="svc-row-bazarr" style="display: none;">
+                <div class="svc-left">
+                    <span class="svc-dot" id="dot-app-bazarr"></span>
+                    <div>
+                        <div class="svc-name">Bazarr (Altyazı)</div>
+                        <div class="svc-role" id="sub-app-bazarr">...</div>
+                    </div>
+                </div>
+                <div class="svc-right">
+                    <span class="svc-port">:6767</span>
+                    <a href="#" data-port="6767" target="_blank" class="btn btn-sm disabled-link" id="link-app-bazarr" data-i18n="openUi">Aç ↗</a>
+                    <label class="switch sm">
+                        <input type="checkbox" id="app-bazarr-toggle" onchange="triggerAction('toggle-app', 'bazarr')">
+                        <span class="slider"></span>
+                    </label>
+                </div>
+            </div>
+            <div class="service-row" id="svc-row-jellyseerr" style="display: none;">
+                <div class="svc-left">
+                    <span class="svc-dot" id="dot-app-jellyseerr"></span>
+                    <div>
+                        <div class="svc-name">Jellyseerr (İstek Portalı)</div>
+                        <div class="svc-role" id="sub-app-jellyseerr">...</div>
+                    </div>
+                </div>
+                <div class="svc-right">
+                    <span class="svc-port">:5055</span>
+                    <a href="#" data-port="5055" target="_blank" class="btn btn-sm disabled-link" id="link-app-jellyseerr" data-i18n="openUi">Aç ↗</a>
+                    <label class="switch sm">
+                        <input type="checkbox" id="app-jellyseerr-toggle" onchange="triggerAction('toggle-app', 'jellyseerr')">
+                        <span class="slider"></span>
+                    </label>
+                </div>
+            </div>
+            <div class="service-row" id="svc-row-gluetun" style="display: none;">
+                <div class="svc-left">
+                    <span class="svc-dot" id="dot-app-gluetun"></span>
+                    <div>
+                        <div class="svc-name">Gluetun (VPN)</div>
+                        <div class="svc-role" id="sub-app-gluetun">...</div>
+                    </div>
+                </div>
+                <div class="svc-right">
+                    <label class="switch sm">
+                        <input type="checkbox" id="app-gluetun-toggle" onchange="triggerAction('toggle-app', 'gluetun')">
+                        <span class="slider"></span>
+                    </label>
+                </div>
+            </div>
         </div>
 
         <!-- Group 3: Music Services -->
         <div class="panel-box" id="svc-group-music">
             <div class="panel-header">
-                <div class="panel-title">🎵 <span data-i18n="modeMusic">Müzik Arşivi</span></div>
+                <div class="panel-title">
+                    <svg class="ui-ico" viewBox="0 0 24 24"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3z"/><path d="M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>
+                    <span data-i18n="modeMusic">Müzik Arşivi</span>
+                </div>
                 <span class="badge off" id="svc-group-music-count">0 / 2</span>
             </div>
             <div class="service-row">
@@ -1664,13 +483,17 @@
         <details class="panel-box settings-accordion" id="admin-settings-panel" ontoggle="if (this.open) loadSettings();">
             <summary>
                 <div class="settings-summary-left">
-                    <div class="panel-title">⚙️ <span data-i18n="settingsTitle">Gelişmiş Uygulama & Servis Ayarları</span></div>
+                    <div class="panel-title">
+                        <svg class="ui-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                        <span data-i18n="settingsTitle">Gelişmiş Uygulama & Servis Ayarları</span>
+                    </div>
                     <span class="settings-summary-sub" data-i18n="settingsSummarySub">Otomasyon, hız limitleri, ağ, port ve servis ince ayarları</span>
                 </div>
                 <span class="settings-chevron">▾</span>
             </summary>
             <form class="settings-body" onsubmit="event.preventDefault(); saveSettings();">
-                <div class="settings-group-title" data-i18n="setGroupDownloads">📥 İndirme, Hız & Kütüphane</div>
+                <div id="set-group-downloads-box">
+                <div class="settings-group-title" data-i18n="setGroupDownloads">İndirme, Hız & Kütüphane</div>
                 <div class="settings-grid">
                     <div class="field">
                         <label for="set-watched-action" data-i18n="lblWatchedAction">İzlenen İçerik Politikası</label>
@@ -1701,16 +524,44 @@
                         </label>
                     </div>
                 </div>
-
-                <div class="settings-group-title" data-i18n="setGroupNetwork">🎬 Plex, Trakt & Ağ</div>
-                <div class="settings-grid">
+                <div id="set-bazarr-config-grid" class="settings-grid" style="margin-top: 10px; display: none;">
                     <div class="field">
+                        <label for="set-subtitle-languages" data-i18n="lblSubtitleLangs">Altyazı Dilleri (Bazarr • ISO Kodu)</label>
+                        <input type="text" id="set-subtitle-languages" placeholder="tr,en">
+                    </div>
+                    <div class="field">
+                        <label for="set-bazarr-subdl-key" data-i18n="lblBazarrSubdlKey">SubDL API Anahtarı (Opsiyonel)</label>
+                        <input type="password" id="set-bazarr-subdl-key" autocomplete="off" placeholder="subdl.com API key">
+                    </div>
+                    <div class="field">
+                        <label for="set-bazarr-os-user" data-i18n="lblBazarrOsUser">OpenSubtitles.com Kullanıcı (Opsiyonel)</label>
+                        <input type="text" id="set-bazarr-os-user" autocomplete="off" placeholder="username">
+                    </div>
+                    <div class="field">
+                        <label for="set-bazarr-os-pass" data-i18n="lblBazarrOsPass">OpenSubtitles.com Şifre (Opsiyonel)</label>
+                        <input type="password" id="set-bazarr-os-pass" autocomplete="off" placeholder="password">
+                    </div>
+                    <div class="eco-sub" style="grid-column: 1 / -1;" data-i18n="bazarrFreeProvidersNote">Ücretsiz &amp; şifresiz altyazı sağlayıcıları (Embedded, BSPlayer, YIFY, Subf2m, Subtitlecat, SubVault) Bazarr açılırken otomatik etkinleştirilir.</div>
+                </div>
+                </div>
+
+                <div class="settings-group-title" id="set-network-group-title" data-i18n="setGroupNetwork">Plex, Trakt & Ağ</div>
+                <div class="settings-grid">
+                    <div class="field" id="set-field-plex-ip">
                         <label for="set-plex-ip" data-i18n="lblPlexIp">Plex Ağ Adresi (Advertise IP)</label>
                         <input type="text" id="set-plex-ip" placeholder="http://192.168.1.x:32400">
                     </div>
-                    <div class="field">
+                    <div class="field" id="set-field-plex-host">
                         <label for="set-plex-host" data-i18n="lblPlexHost">Plex Sunucu Adı</label>
                         <input type="text" id="set-plex-host" placeholder="podmedia">
+                    </div>
+                    <div class="field" id="set-field-jellyfin-user" style="display: none;">
+                        <label for="set-jellyfin-user" data-i18n="lblJellyfinUser">Jellyfin Yönetici Kullanıcı Adı</label>
+                        <input type="text" id="set-jellyfin-user" placeholder="admin">
+                    </div>
+                    <div class="field" id="set-field-jellyfin-pass" style="display: none;">
+                        <label for="set-jellyfin-pass" data-i18n="lblJellyfinPass">Jellyfin Yönetici Şifresi (İlk Kurulum)</label>
+                        <input type="password" id="set-jellyfin-pass" autocomplete="off" placeholder="podmedia">
                     </div>
                     <div class="field">
                         <label for="set-allowed-hosts" data-i18n="lblAllowedHosts">Yerel Ağ Erişimi (Allowed Hosts)</label>
@@ -1718,7 +569,7 @@
                     </div>
                     <div class="field">
                         <label for="set-tz" data-i18n="lblTimezone">Saat Dilimi (TZ)</label>
-                        <input type="text" id="set-tz" placeholder="Europe/Istanbul">
+                        <input type="text" id="set-tz" placeholder="UTC">
                     </div>
                     <div class="field" id="trakt-threshold-field" style="display: none;">
                         <label for="set-trakt-threshold" data-i18n="lblTraktThreshold">Trakt İzlenmiş Sayma Eşiği (%)</label>
@@ -1740,7 +591,8 @@
                     </div>
                 </div>
 
-                <div class="settings-group-title" data-i18n="setGroupMusic">🎵 Müzik & Slskd</div>
+                <div id="set-group-music-box">
+                <div class="settings-group-title" data-i18n="setGroupMusic">Müzik & Slskd</div>
                 <div class="settings-grid">
                     <div class="field" id="slskd-user-field">
                         <label for="set-slskd-user" data-i18n="lblSlskdUser">Soulseek (Slskd) Kullanıcı Adı</label>
@@ -1764,14 +616,14 @@
                             <span class="slider"></span>
                         </label>
                     </div>
-                    <div class="field-toggle" style="grid-column: 1 / -1;">
+                    <div class="field-toggle" id="set-row-plexamp-dislike" style="grid-column: 1 / -1;">
                         <span data-i18n="lblDeleteDislikedMusic">Plexamp 2★ Altı (👎 / &lt; 2★) Parçaları Otomatik Sil &amp; Dışla</span>
                         <label class="switch sm">
                             <input type="checkbox" id="set-delete-disliked-music" checked>
                             <span class="slider"></span>
                         </label>
                     </div>
-                    <div class="field-toggle" style="grid-column: 1 / -1;">
+                    <div class="field-toggle" id="set-row-plexamp-ratings" style="grid-column: 1 / -1;">
                         <span data-i18n="lblSyncMusicRatings">Plexamp Puanlarını Önerilere Yansıt (≥4★ Favori/Love · &lt;2★ Hate/Dışla)</span>
                         <label class="switch sm">
                             <input type="checkbox" id="set-sync-music-ratings" checked>
@@ -1801,9 +653,26 @@
                         <input type="password" id="set-lb-token" autocomplete="off" placeholder="listenbrainz.org/settings/">
                     </div>
                 </div>
+                </div>
 
-                <div class="settings-group-title" data-i18n="setGroupSystem">🛠️ Sistem</div>
+                <div class="settings-group-title" data-i18n="setGroupSystem">Sistem & Modüller</div>
                 <div class="settings-grid">
+                    <div class="field">
+                        <label for="set-media-server" data-i18n="lblMediaServer">Medya Sunucusu</label>
+                        <select id="set-media-server" onchange="PodMediaV1.syncDependentSettingsVisibility()">
+                            <option value="jellyfin" data-i18n="optJellyfin">Jellyfin (Ücretsiz / Açık Kaynak)</option>
+                            <option value="plex">Plex Media Server</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="set-runtime" data-i18n="lblRuntime">Konteyner Motoru</label>
+                        <select id="set-runtime">
+                            <option value="auto" data-i18n="optRuntimeAuto">Otomatik (Podman / Docker)</option>
+                            <option value="podman">Podman</option>
+                            <option value="docker">Docker</option>
+                        </select>
+                    </div>
+                    <div id="set-ms-switch-note" class="eco-sub" style="display:none;grid-column:1 / -1;padding:8px 10px;border-radius:8px;background:var(--amber-soft);color:var(--amber);border:1px solid var(--amber-border);"></div>
                     <div class="field">
                         <label for="set-server-port" data-i18n="lblPort">PodMedia Panel Portu</label>
                         <input type="number" id="set-server-port" min="1024" max="65535" value="3000">
@@ -1812,9 +681,33 @@
                         <label for="set-disk-wake-policy" data-i18n="lblDiskWakePolicy">Harici Disk Uyandırma Politikası</label>
                         <select id="set-disk-wake-policy">
                             <option value="media_only" data-i18n="optWakeMediaOnly">Yalnızca Film/Dizi servisleri başlarken (Önerilen)</option>
-                            <option value="manual" data-i18n="optWakeManual">Yalnızca manuel uyandır (Müzik/Plexamp 0 RPM)</option>
+                            <option value="manual" data-i18n="optWakeManual">Yalnızca manuel uyandır (Müzik 0 RPM)</option>
                             <option value="always" data-i18n="optWakeAlways">PodMedia açılır açılmaz uyandır</option>
                         </select>
+                    </div>
+                    <div class="field-toggle">
+                        <span data-i18n="lblModDownloads">İndirme Otomasyonu (Radarr, Sonarr, Prowlarr, qBittorrent)</span>
+                        <label class="switch sm"><input type="checkbox" id="set-enable-downloads" checked onchange="PodMediaV1.syncDependentSettingsVisibility()"><span class="slider"></span></label>
+                    </div>
+                    <div class="field-toggle">
+                        <span data-i18n="lblModMusic">Müzik Paketi (Aurral & Slskd)</span>
+                        <label class="switch sm"><input type="checkbox" id="set-enable-music" onchange="PodMediaV1.syncDependentSettingsVisibility()"><span class="slider"></span></label>
+                    </div>
+                    <div class="field-toggle" id="set-row-bazarr">
+                        <span data-i18n="lblModBazarr">Otomatik Altyazı (Bazarr)</span>
+                        <label class="switch sm"><input type="checkbox" id="set-enable-bazarr" onchange="PodMediaV1.syncDependentSettingsVisibility()"><span class="slider"></span></label>
+                    </div>
+                    <div class="field-toggle" id="set-row-vpn">
+                        <span data-i18n="lblModVpn">VPN Yan Konteyneri (Gluetun)</span>
+                        <label class="switch sm"><input type="checkbox" id="set-enable-vpn"><span class="slider"></span></label>
+                    </div>
+                    <div class="field-toggle" id="set-row-jellyseerr" style="display: none;">
+                        <span data-i18n="lblModJellyseerr">İstek Portalı (Jellyseerr — Jellyfin)</span>
+                        <label class="switch sm"><input type="checkbox" id="set-enable-jellyseerr"><span class="slider"></span></label>
+                    </div>
+                    <div class="field-toggle">
+                        <span data-i18n="lblIdleExit">Boşta Tamamen Kapan (Tüm modlar durunca çık)</span>
+                        <label class="switch sm"><input type="checkbox" id="set-idle-exit"><span class="slider"></span></label>
                     </div>
                     <div class="field-toggle" style="grid-column: 1 / -1;">
                         <span data-i18n="lblAutoUpdate">Otomatik Konteyner Güncelleme</span>
@@ -1829,12 +722,27 @@
                     <button type="button" class="btn" id="btn-reset-settings" onclick="resetSettingsToDefaults()" data-i18n="resetSettingsBtn">↺ Varsayılanlara Sıfırla</button>
                     <div class="settings-actions">
                         <span class="settings-msg" id="settings-save-msg"></span>
-                        <button type="submit" class="btn btn-primary" id="btn-save-settings" data-i18n="saveSettingsBtn">💾 Kaydet</button>
+                        <button type="submit" class="btn btn-primary" id="btn-save-settings" data-i18n="saveSettingsBtn">Kaydet</button>
                     </div>
                 </div>
             </form>
         </details>
     </section>
+
+    <!-- OPEN-SOURCE MINIMAL FOOTER -->
+    <footer class="app-footer">
+        <div class="app-footer-left">
+            <span>PodMedia</span>
+            <span class="app-footer-pill">v1.0</span>
+            <span class="app-footer-pill" id="footer-server-pill">Plex</span>
+            <span class="app-footer-pill" id="footer-runtime-pill">Podman</span>
+        </div>
+        <div class="app-footer-right">
+            <span>Open-Source Personal Media Orchestrator</span>
+            <span>·</span>
+            <span>MIT License</span>
+        </div>
+    </footer>
 
     <!-- CONSOLE MODAL -->
     <div class="modal-overlay" id="modal-overlay">
@@ -1934,69 +842,89 @@
         let eventSource = null;
         let lastStatusData = null;
         let lastHubSummary = null;
-        let libraryFilter = 'all';
 
         const I18N = {
             tr: {
                 tabOverview: 'Ana Sayfa',
-                tabLibrary: 'Kütüphane',
                 tabAdmin: 'Yönetim',
                 secModes: 'Medya Modları',
                 secIntegrations: 'Bağlı Entegrasyonlar & Depolama',
                 processing: 'İşleniyor...',
-                startAll: '▶️ Başlat',
-                stopAll: '🛑 Durdur',
-                quitBtn: '⏻ Kapat',
+                startAll: '<svg class="ui-ico sm" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/></svg><span>Başlat</span>',
+                stopAll: '<svg class="ui-ico sm" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor" stroke="none"/></svg><span>Durdur</span>',
+                quitBtn: '<svg class="ui-ico sm" viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg><span>Kapat</span>',
                 quitConfirm: "PodMedia'yı ve tüm çalışan servisleri durdurup harici diski serbest bırakmak istiyor musunuz?",
-                autoUpdateActive: '🔄 Güncellemeleri Kontrol Et',
-                autoUpdateScanning: '⏳ Kontrol ediliyor...',
+                autoUpdateActive: 'Güncellemeleri Kontrol Et',
+                autoUpdateScanning: 'Kontrol ediliyor...',
                 autoUpdateUpToDate: '✓ Sistem Güncel',
-                diskSelectBtn: '⚙️ Disk Seç',
-                diskSleepBtn: '🌙 Diski Uyut',
-                diskWakeBtn: '⚡ Diski Uyandır',
+                diskSelectBtn: 'Disk Seç',
+                diskSleepBtn: 'Diski Uyut',
+                diskWakeBtn: 'Diski Uyandır',
                 diskSleepNeedStop: 'Diski uyutmak için önce tüm servisleri durdurun (Durdur).',
                 modeStream: 'Film & Dizi (Sinema)',
                 modeStreamDesc: 'Harici arşiv diskiyle tüm film ve dizilerini TV, telefon veya tarayıcıdan izle.',
-                modeDownload: 'Kütüphane & İndirme',
+                modeDownload: 'İndirme Otomasyonu',
                 modeDownloadDesc: 'İzleme listendeki film ve dizileri otomatik bulup indirir.',
-                modeMusic: 'Müzik & Plexamp',
-                modeMusicDesc: 'Harici diski uyandırmadan Plexamp ile dinle, Aurral & Slskd ile keşfet ve FLAC indir.',
+                modeMusic: 'Müzik Arşivi',
+                modeMusicDesc: 'Harici diski uyandırmadan dinle, Aurral & Slskd ile keşfet ve FLAC indir.',
                 openPlayer: 'Oynatıcıyı Aç ↗',
-                openLibrary: 'Kütüphaneyi Aç →',
                 openMusicHub: 'Müzik Keşfet ↗',
-                manageBtn: 'Yönet',
-                syncWatchlist: '🔄 Watchlist Eşitle',
-                syncingLong: '⏳ Eşitleniyor...',
+                manageBtn: 'Servisleri Yönet →',
+                syncWatchlist: 'Watchlist Eşitle',
+                syncingLong: 'Eşitleniyor...',
                 syncedLong: '✓ Eşitlendi',
-                moveToDisk: '📦 Diske Aktar',
-                searchPlaceholder: 'Film veya dizi ara ve tek tıkla kütüphaneye ekle...',
-                filterPlaceholder: 'Kütüphanede filtrele...',
-                optAll: 'Film & Dizi',
-                optMovies: 'Sadece Film',
-                optShows: 'Sadece Dizi',
-                searchAddBtn: '🔍 Ara',
-                searchingBtn: '⏳ Aranıyor...',
-                addDownloadBtn: '＋ Ekle & İndir',
-                addedBadge: '✓ Kütüphanede',
-                queueTitle: 'İndirme Kuyruğu',
-                noActiveDownloads: 'Şu an aktif indirme yok.',
-                downloadsOffline: 'İndirme Modu kapalı. Kütüphaneyi ve indirme kuyruğunu görmek için başlatın.',
-                startDownloadsNow: '📥 İndirme Modunu Başlat',
-                chipAll: 'Tümü',
-                chipMovies: 'Filmler',
-                chipShows: 'Diziler',
-                chipMissing: 'Arananlar',
-                statusReady: 'Hazır',
-                statusWanted: 'Aranıyor',
-                typeMovie: 'Film',
-                typeShow: 'Dizi',
+                moveToDisk: 'Diske Aktar',
                 adminSystemTitle: 'Sistem & Disk Yönetimi',
                 settingsTitle: 'Gelişmiş Uygulama & Servis Ayarları',
                 settingsSummarySub: 'Otomasyon, hız limitleri, ağ, port ve servis ince ayarları',
-                setGroupDownloads: '📥 İndirme, Hız & Kütüphane',
-                setGroupNetwork: '🎬 Plex, Trakt & Ağ',
-                setGroupMusic: '🎵 Müzik & Slskd',
-                setGroupSystem: '🛠️ Sistem',
+                setGroupDownloads: 'İndirme, Hız & Kütüphane',
+                setGroupNetwork: 'Plex, Trakt & Ağ',
+                setGroupMusic: 'Müzik & Slskd',
+                setGroupSystem: 'Sistem & Modüller',
+                lblSubtitleLangs: 'Altyazı Dilleri (Bazarr • ISO Kodu)',
+                lblBazarrSubdlKey: 'SubDL API Anahtarı (Opsiyonel)',
+                lblBazarrOsUser: 'OpenSubtitles.com Kullanıcı (Opsiyonel)',
+                lblBazarrOsPass: 'OpenSubtitles.com Şifre (Opsiyonel)',
+                bazarrFreeProvidersNote: 'Ücretsiz & şifresiz altyazı sağlayıcıları (Embedded, BSPlayer, YIFY, Subf2m, Subtitlecat, SubVault) Bazarr açılırken otomatik etkinleştirilir.',
+                lblJellyfinUser: 'Jellyfin Yönetici Kullanıcı Adı',
+                lblJellyfinPass: 'Jellyfin Yönetici Şifresi (İlk Kurulum)',
+                lblMediaServer: 'Medya Sunucusu',
+                optJellyfin: 'Jellyfin (Ücretsiz / Açık Kaynak)',
+                lblRuntime: 'Konteyner Motoru',
+                optRuntimeAuto: 'Otomatik (Podman / Docker)',
+                lblModDownloads: 'İndirme Otomasyonu (Radarr, Sonarr, Prowlarr, qBittorrent)',
+                lblModMusic: 'Müzik Paketi (Aurral & Slskd)',
+                lblModBazarr: 'Otomatik Altyazı (Bazarr)',
+                lblModVpn: 'VPN Yan Konteyneri (Gluetun)',
+                lblModJellyseerr: 'İstek Portalı (Jellyseerr — Jellyfin)',
+                lblIdleExit: 'Boşta Tamamen Kapan (Tüm modlar durunca çık)',
+                wizTitle: 'PodMedia İlk Kurulum',
+                wizSub: 'Medya merkezinizi 3 kısa adımda kişiselleştirin.',
+                wizStep1Title: '1. Hangi Medya Sunucusunu Kullanmak İstersiniz?',
+                wizJfTitle: '🟣 Jellyfin (Önerilen)',
+                wizJfDesc: '%100 ücretsiz ve açık kaynak. Mobil izleme, donanım hızlandırma ve aile profilleri tamamen ücretsiz.',
+                wizPlexDesc: 'Plex Watchlist, Plexamp ve mevcut Plex hesabınızla tam entegrasyon.',
+                wizJfUserLbl: 'Jellyfin Kullanıcı Adı',
+                wizJfPassLbl: 'Jellyfin Şifre',
+                wizJfAutoNote: 'İlk açılışta Jellyfin sihirbazı ve Film/Dizi/Müzik kütüphaneleri bu hesapla sıfır dokunuşla hazırlanır.',
+                wizStep2Title: '2. İhtiyacınız Olan Paketleri Seçin',
+                wizModDlTitle: '📥 İndirme Otomasyonu',
+                wizModDlDesc: 'Radarr, Sonarr, Prowlarr, qBittorrent (otomatik bağlanır)',
+                wizModJsTitle: '🍿 İstek Portalı (Jellyseerr)',
+                wizModJsDesc: 'Jellyfin kullanıcıları için film/dizi keşif & istek arayüzü',
+                wizModBzTitle: '💬 Otomatik Altyazı (Bazarr)',
+                wizModBzDesc: 'İnen film ve dizilere otomatik TR/EN altyazı (ücretsiz sağlayıcılar hazır)',
+                wizModVpnTitle: '🛡️ VPN Kill-Switch (Gluetun)',
+                wizModVpnDesc: 'İndirmeler için opsiyonel WireGuard/OpenVPN',
+                wizModMusTitle: '🎵 Müzik Paketi',
+                wizStep3Title: '3. Kapanma & Uzaktan Başlatma Politikası',
+                wizIdleTitle: '⏻ Boşta Tamamen Kapan (Zero-Footprint)',
+                wizIdleDesc: "Kapalı bırakırsanız ağır konteynerler ve harici disk uyur, ama 15 MB'lık tepsi/REST API açık kalarak Tailscale & Akıllı Ev'den sıfırdan başlatmaya izin verir.",
+                wizFinishNote: "Kurulum tamamlandığında benzersiz API anahtarları üretilir ve yerel ağ / Tailscale IP'niz otomatik eşitlenir.",
+                wizBack: '← Geri',
+                wizLater: 'Daha Sonra',
+                wizNext: 'Devam →',
+                wizFinish: '✓ Kurulumu Tamamla',
                 lblSlskdUser: 'Soulseek (Slskd) Kullanıcı Adı',
                 lblSlskdPort: 'Slskd Dinleme Portu',
                 lblSlskdShare: 'Slskd Müzik Paylaşımı (/music)',
@@ -2049,8 +977,8 @@
                 lblAutoUpdate: 'Otomatik Konteyner Güncelleme',
                 lblTraktRatings: 'Trakt Yıldız Puanı Eşitleme',
                 lblTraktWatched: 'Trakt İzlenme Geçmişi Eşitleme',
-                saveSettingsBtn: '💾 Kaydet',
-                savingBtn: '⏳ Kaydediliyor...',
+                saveSettingsBtn: 'Kaydet',
+                savingBtn: 'Kaydediliyor...',
                 resetSettingsBtn: '↺ Varsayılanlara Sıfırla',
                 resetConfirm: 'Tüm uygulama ve servis ayarları başlangıç değerlerine döndürülsün mü? (Hesaplarınız ve kütüphaneniz korunur)',
                 podmediaRestartConfirm: 'Panel portu değiştiği için PodMedia uygulamasının yeniden başlatılması gerekiyor. Şimdi yeniden başlatılsın mı?',
@@ -2106,64 +1034,85 @@
             },
             en: {
                 tabOverview: 'Home',
-                tabLibrary: 'Library',
                 tabAdmin: 'Admin',
                 secModes: 'Media Modes',
                 secIntegrations: 'Connected Integrations & Storage',
                 processing: 'Processing...',
-                startAll: '▶️ Start All',
-                stopAll: '🛑 Stop All',
-                quitBtn: '⏻ Quit',
+                startAll: '<svg class="ui-ico sm" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/></svg><span>Start All</span>',
+                stopAll: '<svg class="ui-ico sm" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor" stroke="none"/></svg><span>Stop All</span>',
+                quitBtn: '<svg class="ui-ico sm" viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg><span>Quit</span>',
                 quitConfirm: 'Stop PodMedia and all running services, and safely release external drives?',
-                autoUpdateActive: '🔄 Check Updates',
-                autoUpdateScanning: '⏳ Checking...',
+                autoUpdateActive: 'Check Updates',
+                autoUpdateScanning: 'Checking...',
                 autoUpdateUpToDate: '✓ Up to Date',
-                diskSelectBtn: '⚙️ Disk',
-                diskSleepBtn: '🌙 Sleep Disk',
-                diskWakeBtn: '⚡ Wake Disk',
+                diskSelectBtn: 'Select Disk',
+                diskSleepBtn: 'Sleep Disk',
+                diskWakeBtn: 'Wake Disk',
                 diskSleepNeedStop: 'Stop all running services before sleeping the external drive.',
                 modeStream: 'Video & Cinema',
                 modeStreamDesc: 'Stream your full movie & TV archive on TV, mobile, or web with external disk awake.',
-                modeDownload: 'Library & Downloads',
+                modeDownload: 'Download Automation',
                 modeDownloadDesc: 'Automatically finds and downloads titles from your watchlist.',
-                modeMusic: 'Music & Plexamp',
-                modeMusicDesc: 'Listen via Plexamp with external disk asleep, discover & download FLAC via Aurral & Slskd.',
+                modeMusic: 'Music Archive',
+                modeMusicDesc: 'Listen with external disk asleep, discover & download FLAC via Aurral & Slskd.',
                 openPlayer: 'Open Player ↗',
-                openLibrary: 'Open Library →',
                 openMusicHub: 'Discover Music ↗',
-                manageBtn: 'Manage',
-                syncWatchlist: '🔄 Sync Watchlist',
-                syncingLong: '⏳ Syncing...',
+                manageBtn: 'Manage Services →',
+                syncWatchlist: 'Sync Watchlist',
+                syncingLong: 'Syncing...',
                 syncedLong: '✓ Synced',
-                moveToDisk: '📦 Move to Disk',
-                searchPlaceholder: 'Search any movie or show to add & download in one click...',
-                filterPlaceholder: 'Filter library...',
-                optAll: 'Movies & Shows',
-                optMovies: 'Movies Only',
-                optShows: 'Shows Only',
-                searchAddBtn: '🔍 Search',
-                searchingBtn: '⏳ Searching...',
-                addDownloadBtn: '＋ Add & Download',
-                addedBadge: '✓ In Library',
-                queueTitle: 'Download Queue',
-                noActiveDownloads: 'No active downloads right now.',
-                downloadsOffline: 'Download Mode is off. Start it to browse your library and queue.',
-                startDownloadsNow: '📥 Start Download Mode',
-                chipAll: 'All',
-                chipMovies: 'Movies',
-                chipShows: 'Shows',
-                chipMissing: 'Wanted',
-                statusReady: 'Ready',
-                statusWanted: 'Wanted',
-                typeMovie: 'Movie',
-                typeShow: 'Show',
+                moveToDisk: 'Move to Disk',
                 adminSystemTitle: 'System & Disk Management',
                 settingsTitle: 'Advanced Application & Service Settings',
                 settingsSummarySub: 'Automation, speed limits, network, port & service fine-tuning',
-                setGroupDownloads: '📥 Downloads, Speed & Library',
-                setGroupNetwork: '🎬 Plex, Trakt & Network',
-                setGroupMusic: '🎵 Music & Slskd',
-                setGroupSystem: '🛠️ System',
+                setGroupDownloads: 'Downloads, Speed & Library',
+                setGroupNetwork: 'Plex, Trakt & Network',
+                setGroupMusic: 'Music & Slskd',
+                setGroupSystem: 'System & Modules',
+                lblSubtitleLangs: 'Subtitle Languages (Bazarr • ISO Code)',
+                lblBazarrSubdlKey: 'SubDL API Key (Optional)',
+                lblBazarrOsUser: 'OpenSubtitles.com Username (Optional)',
+                lblBazarrOsPass: 'OpenSubtitles.com Password (Optional)',
+                bazarrFreeProvidersNote: 'Free zero-login subtitle providers (Embedded, BSPlayer, YIFY, Subf2m, Subtitlecat, SubVault) are enabled automatically on Bazarr startup.',
+                lblJellyfinUser: 'Jellyfin Admin Username',
+                lblJellyfinPass: 'Jellyfin Admin Password (First Setup)',
+                lblMediaServer: 'Media Server',
+                optJellyfin: 'Jellyfin (Free & Open-Source)',
+                lblRuntime: 'Container Runtime',
+                optRuntimeAuto: 'Auto (Podman / Docker)',
+                lblModDownloads: 'Download Automation (Radarr, Sonarr, Prowlarr, qBittorrent)',
+                lblModMusic: 'Music Pack (Aurral & Slskd)',
+                lblModBazarr: 'Auto Subtitles (Bazarr)',
+                lblModVpn: 'VPN Sidecar (Gluetun)',
+                lblModJellyseerr: 'Request Portal (Jellyseerr — Jellyfin)',
+                lblIdleExit: 'Zero-Footprint Idle Exit (Quit when all modes stop)',
+                wizTitle: 'PodMedia First-Time Setup',
+                wizSub: 'Customize your media center in 3 quick steps.',
+                wizStep1Title: '1. Choose Your Media Server',
+                wizJfTitle: '🟣 Jellyfin (Recommended)',
+                wizJfDesc: '100% free & open-source. Mobile apps, hardware transcoding, and family profiles included free.',
+                wizPlexDesc: 'Full integration with Plex Watchlist, Plexamp, and your existing Plex account.',
+                wizJfUserLbl: 'Jellyfin Username',
+                wizJfPassLbl: 'Jellyfin Password',
+                wizJfAutoNote: 'On first launch, Jellyfin setup wizard & Movies/Series/Music libraries are auto-provisioned with this account.',
+                wizStep2Title: '2. Select Optional Packages',
+                wizModDlTitle: '📥 Download Automation',
+                wizModDlDesc: 'Radarr, Sonarr, Prowlarr, qBittorrent (auto-wired)',
+                wizModJsTitle: '🍿 Request Portal (Jellyseerr)',
+                wizModJsDesc: 'Discover & request portal for Jellyfin users',
+                wizModBzTitle: '💬 Auto Subtitles (Bazarr)',
+                wizModBzDesc: 'Automatic multi-language subtitles (free providers pre-enabled)',
+                wizModVpnTitle: '🛡️ VPN Kill-Switch (Gluetun)',
+                wizModVpnDesc: 'Optional WireGuard/OpenVPN kill-switch for downloads',
+                wizModMusTitle: '🎵 Music Pack',
+                wizStep3Title: '3. Shutdown & Remote Wake Policy',
+                wizIdleTitle: '⏻ Zero-Footprint Idle Exit',
+                wizIdleDesc: 'When off, heavy containers and external drives sleep while the ~15 MB tray/REST API stays ready for Tailscale & Smart Home wake.',
+                wizFinishNote: 'Unique API keys are generated and your LAN / Tailscale IP is auto-synced upon completion.',
+                wizBack: '← Back',
+                wizLater: 'Later',
+                wizNext: 'Next →',
+                wizFinish: '✓ Complete Setup',
                 lblSlskdUser: 'Soulseek (Slskd) Username',
                 lblSlskdPort: 'Slskd Listen Port',
                 lblSlskdShare: 'Share Music Folder (/music) on Slskd',
@@ -2216,8 +1165,8 @@
                 lblAutoUpdate: 'Automatic Container Updates',
                 lblTraktRatings: 'Sync Trakt Ratings',
                 lblTraktWatched: 'Sync Trakt Watch History',
-                saveSettingsBtn: '💾 Save',
-                savingBtn: '⏳ Saving...',
+                saveSettingsBtn: 'Save',
+                savingBtn: 'Saving...',
                 resetSettingsBtn: '↺ Reset to Defaults',
                 resetConfirm: 'Reset all application and service settings to defaults? (Your accounts and library stay intact)',
                 podmediaRestartConfirm: 'PodMedia needs to restart to apply the new panel port. Restart PodMedia now?',
@@ -2287,7 +1236,6 @@
             const tab = document.getElementById(`tab-${viewName}`);
             if (panel) panel.classList.add('active');
             if (tab) tab.classList.add('active');
-            if (viewName === 'library') fetchHubSummary(true);
             if (viewName === 'admin') loadSettings();
         }
 
@@ -2300,7 +1248,11 @@
         function applyTheme() {
             document.documentElement.setAttribute('data-theme', currentTheme);
             const btn = document.getElementById('theme-toggle-btn');
-            if (btn) btn.innerText = currentTheme === 'light' ? '🌙' : '☀️';
+            if (btn) {
+                btn.innerHTML = currentTheme === 'light'
+                    ? '<svg class="ui-ico" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>'
+                    : '<svg class="ui-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>';
+            }
         }
 
         function toggleTheme() {
@@ -2321,17 +1273,16 @@
                 }
             });
 
-            const sInp = document.getElementById('media-search-input');
-            if (sInp) sInp.placeholder = t('searchPlaceholder');
-            const fInp = document.getElementById('lib-local-filter');
-            if (fInp) fInp.placeholder = t('filterPlaceholder');
             const upd = document.getElementById('update-badge');
-            if (upd && !upd.innerText.includes('⏳') && !upd.innerText.includes('✓')) upd.innerText = t('autoUpdateActive');
+            if (upd && !upd.innerText.includes('...') && !upd.innerText.includes('✓')) upd.innerText = t('autoUpdateActive');
             const quitBtn = document.getElementById('quit-podmedia-btn');
-            if (quitBtn) quitBtn.innerText = t('quitBtn');
+            if (quitBtn) quitBtn.innerHTML = t('quitBtn');
 
             if (lastStatusData) updateUI(lastStatusData);
             if (lastHubSummary) renderHubSummary(lastHubSummary);
+            if (window.PodMediaV1 && typeof window.PodMediaV1.syncWizardDependencies === 'function') {
+                window.PodMediaV1.syncWizardDependencies();
+            }
         }
 
         function toggleLanguage() {
@@ -2447,6 +1398,7 @@
             if (traktToggle && !isTraktReady) traktToggle.disabled = true;
 
             updateStorageBanner(data.external_disk, data.transfer);
+            if (window.PodMediaV1) window.PodMediaV1.onStatus(data);
         }
 
         function updateModeCard(mode, isActive) {
@@ -2529,6 +1481,8 @@
         }
 
         function renderHubSummary(hub) {
+            if (window.PodMediaV1) window.PodMediaV1.onHubSummary(hub);
+            const mediaSrv = (hub.integrations && hub.integrations.media_server) || (hub.integrations && hub.integrations.plex) || {};
             const plex = (hub.integrations && hub.integrations.plex) || {};
             const trakt = (hub.integrations && hub.integrations.trakt) || {};
             const musicEco = (hub.integrations && hub.integrations.music) || {};
@@ -2536,10 +1490,12 @@
             const mus = hub.music || {};
             const dl = hub.downloads || {};
 
-            // 1. Plex account info directly inside Cinema card (zero duplication)
+            // 1. Active media server (Plex or Jellyfin) info directly inside Cinema card
             const plexStat = document.getElementById('overview-plex-stat');
             if (plexStat) {
-                if (plex.connected && plex.username) {
+                if (mediaSrv.provider === 'jellyfin') {
+                    plexStat.innerText = mediaSrv.server_name ? `Jellyfin • ${mediaSrv.server_name}` : 'Jellyfin';
+                } else if (plex.connected && plex.username) {
                     plexStat.innerText = plex.server_name ? `${plex.username} • ${plex.server_name}` : plex.username;
                 } else {
                     plexStat.innerText = '';
@@ -2605,223 +1561,11 @@
                     ? t('musicStatSummary')(mus.albums || 0, mus.tracks || 0, mus.size_gb || 0)
                     : '';
             }
-
-            // 3b. Library view Music summary tiles
-            const elArtists = document.getElementById('lib-music-artists');
-            const elAlbums = document.getElementById('lib-music-albums');
-            const elTracks = document.getElementById('lib-music-tracks');
-            const elFlac = document.getElementById('lib-music-flac');
-            const elSize = document.getElementById('lib-music-size');
-            const elJobs = document.getElementById('lib-music-jobs-badge');
-            if (elArtists) elArtists.innerText = mus.artists ?? 0;
-            if (elAlbums) elAlbums.innerText = mus.albums ?? 0;
-            if (elTracks) elTracks.innerText = mus.tracks ?? 0;
-            if (elFlac) elFlac.innerText = mus.tracks > 0 ? `%${mus.flac_pct || 0} (${mus.flac_tracks || 0})` : '—';
-            if (elSize) elSize.innerText = `${mus.size_gb || 0} GB`;
-            if (elJobs) {
-                if ((mus.jobs_active || 0) > 0) {
-                    elJobs.style.display = 'inline-flex';
-                    elJobs.className = 'badge info';
-                    elJobs.innerText = t('musicJobsActive')(mus.jobs_active);
-                } else if ((mus.jobs_failed || 0) > 0) {
-                    elJobs.style.display = 'inline-flex';
-                    elJobs.className = 'badge busy';
-                    elJobs.innerText = t('musicJobsFailed')(mus.jobs_failed);
-                } else {
-                    elJobs.style.display = 'none';
-                }
-            }
-
-            const tabDlBadge = document.getElementById('tab-dl-badge');
             const ovDlPill = document.getElementById('overview-dl-pill');
             const activeItems = (dl.items || []).filter(i => i.is_active);
             const totalSpeed = Math.round(activeItems.reduce((acc, i) => acc + (i.speed_mbps || 0), 0) * 10) / 10;
-
-            if (tabDlBadge) {
-                if (dl.active_count > 0) {
-                    tabDlBadge.style.display = 'inline-block';
-                    tabDlBadge.className = 'tab-badge live';
-                    tabDlBadge.innerText = `${dl.active_count} ↓`;
-                } else {
-                    tabDlBadge.style.display = 'none';
-                }
-            }
             if (ovDlPill) {
                 ovDlPill.innerText = dl.active_count > 0 ? t('activeDlPill')(dl.active_count, totalSpeed) : '';
-            }
-
-            // 4. Library view download queue
-            const libDlBadge = document.getElementById('lib-dl-badge');
-            const libDlList = document.getElementById('lib-dl-list');
-            if (libDlBadge) {
-                libDlBadge.innerText = dl.online ? `${dl.active_count} / ${dl.total_count}` : t('stopped');
-                libDlBadge.className = 'badge ' + (dl.active_count > 0 ? 'info' : (dl.online ? 'on' : 'off'));
-            }
-            if (libDlList) {
-                if (!dl.online) {
-                    libDlList.innerHTML = `<div class="empty-state"><span>${t('downloadsOffline')}</span><button class="btn btn-primary" onclick="triggerAction('start-group', 'downloads')">${t('startDownloadsNow')}</button></div>`;
-                } else if (!dl.items || dl.items.length === 0) {
-                    libDlList.innerHTML = `<div class="empty-state">${t('noActiveDownloads')}</div>`;
-                } else {
-                    libDlList.innerHTML = dl.items.map(renderDownloadRow).join('');
-                }
-            }
-
-            // 5. Library chips & list
-            const allItems = lib.items || [];
-            const moviesCnt = allItems.filter(x => x.type === 'movie').length;
-            const showsCnt = allItems.filter(x => x.type === 'show').length;
-            const missingCnt = allItems.filter(x => !x.has_file).length;
-            const cAll = document.getElementById('chip-all');
-            const cMov = document.getElementById('chip-movie');
-            const cSho = document.getElementById('chip-show');
-            const cMis = document.getElementById('chip-missing');
-            if (cAll) cAll.innerText = `${t('chipAll')} (${allItems.length})`;
-            if (cMov) cMov.innerText = `${t('chipMovies')} (${moviesCnt})`;
-            if (cSho) cSho.innerText = `${t('chipShows')} (${showsCnt})`;
-            if (cMis) cMis.innerText = `${t('chipMissing')} (${missingCnt})`;
-
-            renderLibraryList();
-        }
-
-        function renderDownloadRow(item) {
-            const done = item.progress >= 100;
-            const etaStr = formatEta(item.eta);
-            const speedStr = item.speed_mbps > 0 ? `${item.speed_mbps} MB/s` : item.state;
-            return `
-                <div class="dl-row">
-                    <div class="dl-top">
-                        <div class="dl-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</div>
-                        <div class="dl-meta">${item.progress}% • ${speedStr}${etaStr ? ` • ${etaStr}` : ''} • ${item.size_gb} GB</div>
-                    </div>
-                    <div class="mini-bar"><div class="mini-bar-fill ${done ? 'done' : ''}" style="width: ${item.progress}%;"></div></div>
-                </div>
-            `;
-        }
-
-        function setLibraryFilter(f) {
-            libraryFilter = f;
-            document.querySelectorAll('.chip').forEach(c => c.classList.remove('active'));
-            const active = document.getElementById(`chip-${f}`);
-            if (active) active.classList.add('active');
-            renderLibraryList();
-        }
-
-        function renderLibraryList() {
-            const el = document.getElementById('lib-items-list');
-            if (!el || !lastHubSummary) return;
-            const lib = lastHubSummary.library || {};
-            if (!lib.radarr_online && !lib.sonarr_online) {
-                el.innerHTML = `<div class="empty-state"><span>${t('downloadsOffline')}</span><button class="btn btn-primary" onclick="triggerAction('start-group', 'downloads')">${t('startDownloadsNow')}</button></div>`;
-                return;
-            }
-            const q = (document.getElementById('lib-local-filter')?.value || '').trim().toLowerCase();
-            let items = (lib.items || []).filter(item => {
-                if (libraryFilter === 'movie' && item.type !== 'movie') return false;
-                if (libraryFilter === 'show' && item.type !== 'show') return false;
-                if (libraryFilter === 'missing' && item.has_file) return false;
-                if (q && !(item.title || '').toLowerCase().includes(q)) return false;
-                return true;
-            });
-
-            if (items.length === 0) {
-                el.innerHTML = `<div class="empty-state">—</div>`;
-                return;
-            }
-
-            el.innerHTML = items.map(item => {
-                const typeLabel = item.type === 'movie' ? t('typeMovie') : t('typeShow');
-                const extra = item.type === 'show'
-                    ? `${item.episodes_have || 0}/${item.episodes_total || 0}`
-                    : (item.size_gb > 0 ? `${item.size_gb} GB` : '');
-                const badgeCls = item.has_file ? 'on' : 'busy';
-                const badgeTxt = item.has_file ? t('statusReady') : t('statusWanted');
-                const thumb = item.poster
-                    ? `<img class="lib-thumb" src="${escapeHtml(item.poster)}" loading="lazy" alt="">`
-                    : `<div class="lib-thumb" style="display:flex;align-items:center;justify-content:center;font-size:0.9rem;">${item.type === 'movie' ? '🎬' : '📺'}</div>`;
-                return `
-                    <div class="lib-row">
-                        <div class="lib-left">
-                            ${thumb}
-                            <div style="min-width:0;">
-                                <div class="lib-title">${escapeHtml(item.title)} ${item.year ? `(${item.year})` : ''}</div>
-                                <div class="lib-sub">${typeLabel}${extra ? ` • ${extra}` : ''}</div>
-                            </div>
-                        </div>
-                        <div class="lib-right">
-                            <span class="badge ${badgeCls}">${badgeTxt}</span>
-                        </div>
-                    </div>
-                `;
-            }).join('');
-        }
-
-        async function searchNewMedia() {
-            const inp = document.getElementById('media-search-input');
-            const typeSel = document.getElementById('media-search-type');
-            const btn = document.getElementById('media-search-btn');
-            const area = document.getElementById('search-results-area');
-            const term = (inp?.value || '').trim();
-            if (!term) {
-                if (area) area.style.display = 'none';
-                return;
-            }
-            if (btn) { btn.disabled = true; btn.innerText = t('searchingBtn'); }
-            try {
-                const res = await fetch(`/api/hub/search?q=${encodeURIComponent(term)}&type=${encodeURIComponent(typeSel.value)}`);
-                const data = await res.json();
-                area.style.display = 'block';
-                if (!data.radarr_online && !data.sonarr_online) {
-                    area.innerHTML = `<div class="empty-state" style="padding:14px 0 4px;"><span>${t('downloadsOffline')}</span><button class="btn btn-sm btn-primary" onclick="triggerAction('start-group', 'downloads')">${t('startDownloadsNow')}</button></div>`;
-                    return;
-                }
-                const results = data.results || [];
-                if (!results.length) {
-                    area.innerHTML = `<div class="empty-state" style="padding:14px 0 4px;">—</div>`;
-                    return;
-                }
-                area.innerHTML = `<div class="search-results">${results.map(r => {
-                    const poster = r.poster
-                        ? `<img class="result-poster" src="${escapeHtml(r.poster)}" loading="lazy" alt="">`
-                        : `<div class="result-poster">${r.type === 'movie' ? '🎬' : '📺'}</div>`;
-                    const typeLbl = r.type === 'movie' ? t('typeMovie') : t('typeShow');
-                    const actionHtml = r.already_added
-                        ? `<span class="badge on">${t('addedBadge')}</span>`
-                        : `<button class="btn btn-sm btn-primary" onclick="addNewMedia('${r.type}', ${r.id}, this)">${t('addDownloadBtn')}</button>`;
-                    return `
-                        <div class="result-card">
-                            ${poster}
-                            <div class="result-info">
-                                <div class="result-title">${escapeHtml(r.title)} ${r.year ? `(${r.year})` : ''}</div>
-                                <div class="lib-sub">${typeLbl}</div>
-                                <div class="result-overview">${escapeHtml(r.overview)}</div>
-                                <div style="margin-top:4px;">${actionHtml}</div>
-                            </div>
-                        </div>
-                    `;
-                }).join('')}</div>`;
-            } catch (e) {
-                area.style.display = 'block';
-                area.innerHTML = `<div class="empty-state">Error</div>`;
-            } finally {
-                if (btn) { btn.disabled = false; btn.innerText = t('searchAddBtn'); }
-            }
-        }
-
-        async function addNewMedia(mediaType, id, btnEl) {
-            if (btnEl) { btnEl.disabled = true; btnEl.innerText = '⏳'; }
-            try {
-                const res = await fetch(`/api/hub/add?type=${encodeURIComponent(mediaType)}&id=${encodeURIComponent(id)}`);
-                const data = await res.json();
-                if (data.status === 'ok') {
-                    if (btnEl) { btnEl.className = 'badge on'; btnEl.innerText = t('addedBadge'); }
-                    fetchHubSummary(true);
-                } else {
-                    alert(data.message || 'Error');
-                    if (btnEl) { btnEl.disabled = false; btnEl.innerText = t('addDownloadBtn'); }
-                }
-            } catch (e) {
-                if (btnEl) { btnEl.disabled = false; btnEl.innerText = t('addDownloadBtn'); }
             }
         }
 
@@ -3239,6 +1983,7 @@
                 document.getElementById('set-trakt-ratings').checked = !!s.trakt_sync_ratings;
                 document.getElementById('set-trakt-watched').checked = !!s.trakt_sync_watched;
             }
+            if (window.PodMediaV1) window.PodMediaV1.populateSettingsForm(s);
         }
 
         async function loadSettings() {
@@ -3307,7 +2052,8 @@
                     slskd_share_music: document.getElementById('set-slskd-share').checked,
                     trakt_scrobble_threshold: parseInt(document.getElementById('set-trakt-threshold').value, 10) || 80,
                     trakt_sync_ratings: document.getElementById('set-trakt-ratings').checked,
-                    trakt_sync_watched: document.getElementById('set-trakt-watched').checked
+                    trakt_sync_watched: document.getElementById('set-trakt-watched').checked,
+                    ...(window.PodMediaV1 ? window.PodMediaV1.collectSettingsPayload() : {})
                 };
                 const res = await fetch('/api/settings', {
                     method: 'POST',
@@ -3317,6 +2063,8 @@
                 const data = await res.json();
                 if (data.status === 'ok') {
                     populateSettingsForm(data.settings);
+                    fetchStatus();
+                    fetchHubSummary(true);
                     if (msg) {
                         msg.style.color = 'var(--green)';
                         msg.innerText = data.restart_needed ? t('settingsSavedRestarting') : t('settingsSaved');
@@ -3420,5 +2168,100 @@
         window.statusPollTimer = setInterval(fetchStatus, 2500);
         window.hubPollTimer = setInterval(() => fetchHubSummary(false), 6000);
     </script>
+
+    <!-- FIRST-RUN ONBOARDING WIZARD MODAL -->
+    <div class="wizard-overlay" id="onboarding-modal">
+        <div class="wizard-dialog">
+            <div class="wizard-head">
+                <div class="wizard-brand-row">
+                    <div class="brand-logo" style="width:32px;height:32px;"><img src="/favicon.svg" alt="PodMedia"></div>
+                    <div>
+                        <div class="wizard-title" data-i18n="wizTitle">PodMedia İlk Kurulum</div>
+                        <div class="eco-sub" data-i18n="wizSub">Medya merkezinizi 3 kısa adımda kişiselleştirin.</div>
+                    </div>
+                </div>
+                <div class="wizard-steps-dots">
+                    <span class="wizard-dot active" id="wiz-dot-1"></span>
+                    <span class="wizard-dot" id="wiz-dot-2"></span>
+                    <span class="wizard-dot" id="wiz-dot-3"></span>
+                </div>
+            </div>
+            <div class="wizard-body">
+                <!-- Step 1: Media Server -->
+                <div id="wiz-step-1" style="display:flex;flex-direction:column;gap:12px;">
+                    <div style="font-weight:700;font-size:0.9rem;" data-i18n="wizStep1Title">1. Hangi Medya Sunucusunu Kullanmak İstersiniz?</div>
+                    <div class="wizard-choice-grid">
+                        <button type="button" class="wizard-choice-card selected" id="wiz-card-jellyfin" onclick="PodMediaV1.setWizardMediaServer('jellyfin')">
+                            <h4 data-i18n="wizJfTitle">🟣 Jellyfin (Önerilen)</h4>
+                            <p data-i18n="wizJfDesc">%100 ücretsiz ve açık kaynak. Mobil izleme, donanım hızlandırma ve aile profilleri tamamen ücretsiz.</p>
+                        </button>
+                        <button type="button" class="wizard-choice-card" id="wiz-card-plex" onclick="PodMediaV1.setWizardMediaServer('plex')">
+                            <h4>🟡 Plex Media Server</h4>
+                            <p data-i18n="wizPlexDesc">Plex Watchlist, Plexamp ve mevcut Plex hesabınızla tam entegrasyon.</p>
+                        </button>
+                    </div>
+                    <div id="wiz-jellyfin-creds" style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--bg-subtle);">
+                        <div class="settings-grid" style="gap:8px;">
+                            <div class="field">
+                                <label for="wiz-jf-user" data-i18n="wizJfUserLbl">Jellyfin Kullanıcı Adı</label>
+                                <input type="text" id="wiz-jf-user" value="admin" placeholder="admin">
+                            </div>
+                            <div class="field">
+                                <label for="wiz-jf-pass" data-i18n="wizJfPassLbl">Jellyfin Şifre</label>
+                                <input type="password" id="wiz-jf-pass" value="podmedia" placeholder="podmedia">
+                            </div>
+                        </div>
+                        <div class="eco-sub" data-i18n="wizJfAutoNote">İlk açılışta Jellyfin sihirbazı ve Film/Dizi/Müzik kütüphaneleri bu hesapla sıfır dokunuşla hazırlanır.</div>
+                    </div>
+                </div>
+                <!-- Step 2: Optional Modules (Dynamically coupled to Step 1 Media Server!) -->
+                <div id="wiz-step-2" style="display:none;flex-direction:column;gap:10px;">
+                    <div style="font-weight:700;font-size:0.9rem;" data-i18n="wizStep2Title">2. İhtiyacınız Olan Paketleri Seçin</div>
+                    <div class="mod-item">
+                        <div><div class="mod-item-title" data-i18n="wizModDlTitle">📥 İndirme Otomasyonu</div><div class="mod-item-desc" data-i18n="wizModDlDesc">Radarr, Sonarr, Prowlarr, qBittorrent (otomatik bağlanır)</div></div>
+                        <label class="switch sm"><input type="checkbox" id="wiz-downloads" checked onchange="PodMediaV1.syncWizardDependencies()"><span class="slider"></span></label>
+                    </div>
+                    <div class="mod-item sub-mod" id="wiz-row-jellyseerr">
+                        <div><div class="mod-item-title" data-i18n="wizModJsTitle">🍿 İstek Portalı (Jellyseerr)</div><div class="mod-item-desc" data-i18n="wizModJsDesc">Jellyfin kullanıcıları için film/dizi keşif & istek arayüzü</div></div>
+                        <label class="switch sm"><input type="checkbox" id="wiz-jellyseerr"><span class="slider"></span></label>
+                    </div>
+                    <div class="mod-item sub-mod" id="wiz-row-bazarr">
+                        <div><div class="mod-item-title" data-i18n="wizModBzTitle">💬 Otomatik Altyazı (Bazarr)</div><div class="mod-item-desc" data-i18n="wizModBzDesc">İnen film ve dizilere otomatik TR/EN altyazı</div></div>
+                        <label class="switch sm"><input type="checkbox" id="wiz-bazarr"><span class="slider"></span></label>
+                    </div>
+                    <div class="mod-item sub-mod" id="wiz-row-vpn">
+                        <div><div class="mod-item-title" data-i18n="wizModVpnTitle">🛡️ VPN Kill-Switch (Gluetun)</div><div class="mod-item-desc" data-i18n="wizModVpnDesc">İndirmeler için opsiyonel WireGuard/OpenVPN</div></div>
+                        <label class="switch sm"><input type="checkbox" id="wiz-vpn"><span class="slider"></span></label>
+                    </div>
+                    <div class="mod-item">
+                        <div><div class="mod-item-title" data-i18n="wizModMusTitle">🎵 Müzik Paketi</div><div class="mod-item-desc" id="wiz-music-desc">Finamp / Jellyfin + Aurral + Slskd (FLAC keşif & indirme)</div></div>
+                        <label class="switch sm"><input type="checkbox" id="wiz-music"><span class="slider"></span></label>
+                    </div>
+                </div>
+                <!-- Step 3: Standby & Finish -->
+                <div id="wiz-step-3" style="display:none;flex-direction:column;gap:12px;">
+                    <div style="font-weight:700;font-size:0.9rem;" data-i18n="wizStep3Title">3. Kapanma & Uzaktan Başlatma Politikası</div>
+                    <div class="mod-item">
+                        <div>
+                            <div class="mod-item-title" data-i18n="wizIdleTitle">⏻ Boşta Tamamen Kapan (Zero-Footprint)</div>
+                            <div class="mod-item-desc" data-i18n="wizIdleDesc">Kapalı bırakırsanız ağır konteynerler ve harici disk uyur, ama 15 MB'lık tepsi/REST API açık kalarak Tailscale & Akıllı Ev'den sıfırdan başlatmaya izin verir.</div>
+                        </div>
+                        <label class="switch sm"><input type="checkbox" id="wiz-idle-exit"><span class="slider"></span></label>
+                    </div>
+                    <div class="eco-sub" data-i18n="wizFinishNote">Kurulum tamamlandığında benzersiz API anahtarları üretilir ve yerel ağ / Tailscale IP'niz otomatik eşitlenir.</div>
+                </div>
+            </div>
+            <div class="wizard-foot">
+                <button class="btn btn-sm" id="wiz-back-btn" onclick="PodMediaV1.wizardBack()" data-i18n="wizBack">← Geri</button>
+                <div class="tools-strip">
+                    <button class="btn btn-sm" onclick="PodMediaV1.closeWizard()" data-i18n="wizLater">Daha Sonra</button>
+                    <button class="btn btn-sm btn-primary" id="wiz-next-btn" onclick="PodMediaV1.wizardNext()" data-i18n="wizNext">Devam →</button>
+                    <button class="btn btn-sm btn-primary" id="wiz-finish-btn" onclick="PodMediaV1.finishWizard()" style="display:none;" data-i18n="wizFinish">✓ Kurulumu Tamamla</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="/web/v1_extensions.js?v=1.0.3"></script>
 </body>
 </html>

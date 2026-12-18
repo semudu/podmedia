@@ -75,12 +75,16 @@ def get_action_generator(action, target):
         app = target.lower()
         app_container_map = {
             'plex': 'media_center_plex',
+            'jellyfin': 'media_center_jellyfin',
             'plextraktsync': 'media_center_plextraktsync',
             'radarr': 'media_center_radarr',
             'sonarr': 'media_center_sonarr',
             'prowlarr': 'media_center_prowlarr',
             'qbittorrent': 'media_center_qbittorrent',
             'flaresolverr': 'media_center_flaresolverr',
+            'bazarr': 'media_center_bazarr',
+            'jellyseerr': 'media_center_jellyseerr',
+            'gluetun': 'media_center_gluetun',
             'aurral': 'media_center_aurral',
             'slskd': 'media_center_slskd'
         }
@@ -118,15 +122,191 @@ class AppHandler(BaseHTTPRequestHandler):
             self.send_response(status)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Access-Control-Allow-Origin', '*')
+            self.send_header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-PodMedia-Key')
+            self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
             self.end_headers()
             self.wfile.write(json.dumps(data).encode('utf-8'))
         except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
             pass
 
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.send_header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-PodMedia-Key')
+        self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+        self.end_headers()
+
+    def _read_json_body(self):
+        length = int(self.headers.get('Content-Length', 0))
+        raw = self.rfile.read(length) if length > 0 else b'{}'
+        return json.loads(raw.decode('utf-8')) if raw else {}
+
+    def _trigger_mode_start_bg(self, mode):
+        podman_manager.write_mode_state_file(mode)
+        def _bg_start_mode(target_mode=mode):
+            global is_busy
+            for _ in range(240):
+                if not is_busy:
+                    break
+                time.sleep(0.5)
+            is_busy = True
+            try:
+                for _ in get_action_generator('start-group', target_mode):
+                    pass
+            except Exception as e:
+                print(f"Background {target_mode} start error:", e)
+            finally:
+                is_busy = False
+        threading.Thread(target=_bg_start_mode, daemon=True).start()
+
+    def _trigger_mode_stop_bg(self, mode):
+        podman_manager.remove_mode_state_file(mode)
+        server_ref = self.server
+        def _bg_autostop(target_mode=mode):
+            global is_busy
+            for _ in range(240):
+                if not is_busy:
+                    break
+                time.sleep(0.5)
+            is_busy = True
+            should_exit = False
+            try:
+                for _ in get_action_generator('stop-group', target_mode):
+                    pass
+
+                containers_after, groups_after = podman_manager.get_container_states()
+                any_container_up = any(containers_after.values())
+                any_mode_up = any(groups_after.values())
+                any_mode_file = podman_manager.any_mode_state_file_exists()
+
+                if not any_container_up and not any_mode_up and not any_mode_file:
+                    should_exit = True
+            except Exception as e:
+                print(f"Background {target_mode} stop error:", e)
+            finally:
+                is_busy = False
+
+            import features
+            if should_exit and features.get_features().get("idle_exit", True):
+                print("[!] All modes & containers stopped (idle_exit=true) — sleeping external disk and shutting down PodMedia...")
+                podman_manager.remove_state_file()
+                try:
+                    server_ref.socket.close()
+                except Exception:
+                    pass
+                try:
+                    import media_watcher
+                    media_watcher.stop_media_watcher()
+                except Exception:
+                    pass
+                podman_manager.stop_all_containers_sync(power_down=True)
+                os._exit(0)
+            elif should_exit:
+                print("[i] All modes & containers stopped (idle_exit=false) — disk asleep, tray/API standing by for remote wake.")
+
+        threading.Thread(target=_bg_autostop, daemon=True).start()
+
+    def _handle_v1_request(self, method, parsed):
+        """Clean local-first REST API (/api/v1/*) for scripts, Shortcuts, or smart-home calls (no token friction)."""
+        path = parsed.path.rstrip('/')
+        import features
+        import container_runtime
+        import network_watchdog
+
+        if path == '/api/v1/status':
+            containers, groups = podman_manager.get_container_states()
+            self.send_json({
+                "status": "ok",
+                "modes": groups,
+                "containers": containers,
+                "features": features.get_features(),
+                "runtime": container_runtime.get_runtime_info()["engine"],
+                "external_disk": podman_manager.get_external_disk_info(),
+                "is_busy": is_busy,
+            })
+            return
+
+        if path == '/api/v1/capabilities':
+            self.send_json({
+                "features": features.get_features(),
+                "runtime": container_runtime.get_runtime_info(),
+                "network": network_watchdog.get_network_summary(),
+            })
+            return
+
+        # /api/v1/modes/<mode>/<action>
+        parts = path.split('/')
+        if len(parts) == 6 and parts[1:4] == ['api', 'v1', 'modes']:
+            mode = podman_manager.normalize_mode(parts[4])
+            action = parts[5].lower()
+            feats = features.get_features()
+            if mode not in podman_manager.VALID_MODES:
+                self.send_json({"status": "error", "message": f"Unknown mode: {mode}"}, 400)
+                return
+            if action == 'status':
+                _, groups = podman_manager.get_container_states()
+                is_on = bool(groups.get(mode))
+                self.send_json({"mode": mode, "active": is_on, "state": 1 if is_on else 0})
+                return
+            if action in ('start', 'on'):
+                if mode not in feats.get("enabled_modes", []):
+                    self.send_json({"status": "error", "message": f"Module '{mode}' is disabled."}, 400)
+                    return
+                self._trigger_mode_start_bg(mode)
+                self.send_json({"status": "starting", "mode": mode})
+                return
+            if action in ('stop', 'off'):
+                self._trigger_mode_stop_bg(mode)
+                self.send_json({"status": "stopping", "mode": mode})
+                return
+
+        if path == '/api/v1/disk/sleep':
+            if podman_manager.get_containers_using_external_disk():
+                self.send_json({"status": "error", "message": "Stop Video/Downloads modes before sleeping external disk."}, 409)
+                return
+            podman_manager.release_external_mounts(power_down=True)
+            self.send_json({"status": "ok", "external_disk": podman_manager.get_external_disk_info()})
+            return
+
+        if path == '/api/v1/disk/wake':
+            woken = disk_manager.wake_all_external_drives()
+            time.sleep(1.5)
+            self.send_json({"status": "ok", "woken": bool(woken), "external_disk": podman_manager.get_external_disk_info()})
+            return
+
+        if path == '/api/v1/disk/transfer':
+            ext_disk = podman_manager.get_external_disk_info()
+            if not ext_disk.get("connected"):
+                self.send_json({"status": "error", "message": "External disk not connected."}, 400)
+                return
+            local_media = os.path.abspath(os.path.join(podman_manager.project_root, podman_manager.MEDIA_DIR)) if not os.path.isabs(podman_manager.MEDIA_DIR) else podman_manager.MEDIA_DIR
+            target_ext = podman_manager.get_external_media_dir()
+            self.send_json(transfer_manager.start_transfer(local_media, target_ext, categories=("movies", "series")))
+            return
+
+        if path == '/api/v1/system/stop':
+            def _bg_stop_all():
+                global is_busy
+                is_busy = True
+                try:
+                    for _ in podman_manager.stop_all_containers(power_down=True):
+                        pass
+                finally:
+                    is_busy = False
+            threading.Thread(target=_bg_stop_all, daemon=True).start()
+            self.send_json({"status": "stopping_all"})
+            return
+
+        self.send_json({"status": "error", "message": "Unknown /api/v1 endpoint"}, 404)
+
     def do_GET(self):
         global is_busy
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+
+        if path.startswith('/api/v1/'):
+            self._handle_v1_request('GET', parsed)
+            return
 
         if path == '/api/ping':
             try:
@@ -136,6 +316,32 @@ class AppHandler(BaseHTTPRequestHandler):
                 self.wfile.write(b'0')
             except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
                 pass
+
+        elif path.startswith('/web/'):
+            web_root = os.path.abspath(os.path.join(os.path.dirname(__file__), 'web'))
+            rel = path[len('/web/'):].lstrip('/')
+            fpath = os.path.abspath(os.path.join(web_root, rel))
+            if fpath.startswith(web_root) and os.path.isfile(fpath):
+                ext_map = {
+                    '.css': 'text/css; charset=utf-8',
+                    '.js': 'application/javascript; charset=utf-8',
+                    '.svg': 'image/svg+xml',
+                    '.png': 'image/png',
+                    '.json': 'application/json',
+                }
+                ctype = ext_map.get(os.path.splitext(fpath)[1].lower(), 'application/octet-stream')
+                try:
+                    self.send_response(200)
+                    self.send_header('Content-Type', ctype)
+                    self.send_header('Cache-Control', 'no-cache')
+                    self.end_headers()
+                    with open(fpath, 'rb') as f:
+                        self.wfile.write(f.read())
+                except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                    pass
+            else:
+                self.send_response(404)
+                self.end_headers()
 
         elif path in ('/favicon.svg', '/favicon.ico', '/apple-touch-icon.png'):
             base_dir = os.path.dirname(__file__)
@@ -179,6 +385,10 @@ class AppHandler(BaseHTTPRequestHandler):
                 self.end_headers()
 
         elif path == '/api/status':
+            import features
+            import container_runtime
+            import network_watchdog
+            feats = features.get_features()
             containers, groups = podman_manager.get_container_states()
             if not is_busy:
                 for m in podman_manager.VALID_MODES:
@@ -188,16 +398,28 @@ class AppHandler(BaseHTTPRequestHandler):
                         podman_manager.remove_mode_state_file(m)
             ext_disk = podman_manager.get_external_disk_info()
             transfer_state = transfer_manager.get_status()
-            plex_disk_mode = podman_manager.get_plex_disk_mode(containers.get('media_center_plex', False))
+            ms_c = podman_manager.get_active_media_server_container()
+            plex_disk_mode = podman_manager.get_plex_disk_mode(containers.get(ms_c, False))
             self.send_json({
                 "containers": containers,
                 "groups": groups,
+                "features": feats,
+                "runtime": container_runtime.get_runtime_info(),
+                "network": network_watchdog.get_network_summary(),
                 "plex_disk_mode": plex_disk_mode,
                 "is_busy": is_busy,
                 "external_disk": ext_disk,
                 "transfer": transfer_state,
                 "trakt_configured": podman_manager.is_plextraktsync_configured()
             })
+
+        elif path == '/api/features':
+            import features
+            self.send_json(features.get_features())
+
+        elif path == '/api/network/status':
+            import network_watchdog
+            self.send_json(network_watchdog.get_network_summary())
 
         elif path == '/api/transfer/status':
             transfer_state = transfer_manager.get_status()
@@ -314,26 +536,6 @@ class AppHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 self.send_json({"error": str(e)}, 500)
 
-        elif path == '/api/hub/search':
-            try:
-                import hub_api
-                query = urllib.parse.parse_qs(parsed.query)
-                term = query.get('q', [''])[0]
-                mtype = query.get('type', ['all'])[0]
-                self.send_json(hub_api.search_media(term, mtype))
-            except Exception as e:
-                self.send_json({"error": str(e), "results": []}, 500)
-
-        elif path == '/api/hub/add':
-            try:
-                import hub_api
-                query = urllib.parse.parse_qs(parsed.query)
-                mtype = query.get('type', [''])[0]
-                item_id = query.get('id', [''])[0]
-                self.send_json(hub_api.add_media_item(mtype, item_id))
-            except Exception as e:
-                self.send_json({"status": "error", "message": str(e)}, 500)
-
         elif path == '/api/settings':
             try:
                 import settings_manager
@@ -352,75 +554,16 @@ class AppHandler(BaseHTTPRequestHandler):
 
         elif path in ('/api/autostart/video', '/api/autostart/plex', '/api/autostart/downloads', '/api/autostart/music'):
             mode = podman_manager.normalize_mode(path.rsplit('/', 1)[-1])
-            podman_manager.write_mode_state_file(mode)
             self.send_json({"status": "starting", "service": mode})
-
-            def _bg_start_mode(target_mode=mode):
-                global is_busy
-                for _ in range(240):
-                    if not is_busy:
-                        break
-                    time.sleep(0.5)
-                is_busy = True
-                try:
-                    for _ in get_action_generator('start-group', target_mode):
-                        pass
-                except Exception as e:
-                    print(f"Background {target_mode} start error:", e)
-                finally:
-                    is_busy = False
-            threading.Thread(target=_bg_start_mode, daemon=True).start()
+            self._trigger_mode_start_bg(mode)
 
         elif path in ('/api/autostop/video', '/api/autostop/plex', '/api/autostop/downloads', '/api/autostop/music'):
             mode = podman_manager.normalize_mode(path.rsplit('/', 1)[-1])
-            podman_manager.remove_mode_state_file(mode)
-
             self.send_json({
                 "status": f"stopping_{mode}",
-                "message": f"{mode} durduruluyor; başka aktif mod kalmazsa PodMedia ve harici disk kapatılacak..."
+                "message": f"{mode} durduruluyor..."
             })
-
-            server_ref = self.server
-            def _bg_autostop(target_mode=mode):
-                global is_busy
-                for _ in range(240):
-                    if not is_busy:
-                        break
-                    time.sleep(0.5)
-                is_busy = True
-                should_exit = False
-                try:
-                    for _ in get_action_generator('stop-group', target_mode):
-                        pass
-
-                    containers_after, groups_after = podman_manager.get_container_states()
-                    any_container_up = any(containers_after.values())
-                    any_mode_up = any(groups_after.values())
-                    any_mode_file = podman_manager.any_mode_state_file_exists()
-
-                    if not any_container_up and not any_mode_up and not any_mode_file:
-                        should_exit = True
-                except Exception as e:
-                    print(f"Background {target_mode} stop error:", e)
-                finally:
-                    is_busy = False
-
-                if should_exit:
-                    print("[!] All modes & containers are stopped after autostop — sleeping external disk and shutting down PodMedia...")
-                    podman_manager.remove_state_file()
-                    try:
-                        server_ref.socket.close()
-                    except Exception:
-                        pass
-                    try:
-                        import media_watcher
-                        media_watcher.stop_media_watcher()
-                    except Exception:
-                        pass
-                    podman_manager.stop_all_containers_sync(power_down=True)
-                    os._exit(0)
-
-            threading.Thread(target=_bg_autostop, daemon=True).start()
+            self._trigger_mode_stop_bg(mode)
 
         elif path == '/api/system/quit':
             podman_manager.remove_state_file()
@@ -485,11 +628,12 @@ class AppHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        if path.startswith('/api/v1/'):
+            self._handle_v1_request('POST', parsed)
+            return
         if path == '/api/settings':
             try:
-                length = int(self.headers.get('Content-Length', 0))
-                raw = self.rfile.read(length) if length > 0 else b'{}'
-                payload = json.loads(raw.decode('utf-8'))
+                payload = self._read_json_body()
                 import settings_manager
                 self.send_json(settings_manager.save_settings(payload))
             except Exception as e:
@@ -498,6 +642,49 @@ class AppHandler(BaseHTTPRequestHandler):
             try:
                 import settings_manager
                 self.send_json(settings_manager.reset_to_defaults())
+            except Exception as e:
+                self.send_json({"status": "error", "message": str(e)}, 500)
+        elif path == '/api/features':
+            try:
+                payload = self._read_json_body()
+                import features
+                updated = features.save_features(payload)
+                import hub_api
+                hub_api._summary_cache["ts"] = 0
+                self.send_json({"status": "ok", "features": updated})
+            except Exception as e:
+                self.send_json({"status": "error", "message": str(e)}, 400)
+        elif path == '/api/onboarding/complete':
+            try:
+                payload = self._read_json_body()
+                payload["onboarding_completed"] = True
+                import features
+                import bootstrapper
+                import network_watchdog
+                updated = features.save_features(payload)
+                if updated.get("media_server") == "jellyfin":
+                    jf_user = str(payload.get("jellyfin_username", "") or "").strip() or "admin"
+                    jf_pass = str(payload.get("jellyfin_password", "") or "").strip() or "podmedia"
+                    bootstrapper._save_jellyfin_config({"username": jf_user, "password": jf_pass})
+                bootstrapper.ensure_random_api_keys()
+                network_watchdog.sync_network_configuration()
+                import hub_api
+                hub_api._summary_cache["ts"] = 0
+                self.send_json({"status": "ok", "features": updated})
+            except Exception as e:
+                self.send_json({"status": "error", "message": str(e)}, 400)
+        elif path == '/api/network/sync':
+            try:
+                payload = self._read_json_body()
+                import network_watchdog
+                inc_ts = payload.get("include_tailscale") if isinstance(payload, dict) else None
+                self.send_json(network_watchdog.sync_network_configuration(include_tailscale=inc_ts))
+            except Exception as e:
+                self.send_json({"status": "error", "message": str(e)}, 500)
+        elif path == '/api/bootstrap/run':
+            try:
+                import bootstrapper
+                self.send_json(bootstrapper.run_auto_bootstrap(async_mode=False))
             except Exception as e:
                 self.send_json({"status": "error", "message": str(e)}, 500)
         elif path == '/api/system/restart':
@@ -681,6 +868,9 @@ def run():
 
     import auto_updater
     auto_updater.start_auto_updater()
+
+    import network_watchdog
+    network_watchdog.start_network_watchdog()
 
     print("==================================================")
     print(f" PodMedia running at http://localhost:{PORT}")

@@ -5,19 +5,50 @@ port = 3000
 media_dir = ./media
 downloads_dir = ./downloads
 
+[container]
+# auto | podman | docker
+runtime = auto
+
 [podman]
 network = media_center_net
+
+[features]
+# Media server backend: jellyfin (free & open-source default) | plex
+media_server = jellyfin
+enable_downloads = true
+enable_music = false
+enable_bazarr = false
+enable_vpn = false
+enable_jellyseerr = false
+onboarding_completed = false
 
 [automation]
 watchlist_sync_minutes = 5
 auto_update_enabled = true
 watched_media_action = keep
 disk_wake_policy = media_only
+# When true, PodMedia exits completely once all modes stop (0 MB footprint).
+# When false, heavy containers & external disks stop/sleep while lightweight tray/API stays ready for remote/smart-home wake.
+idle_exit = false
+subtitle_languages = tr,en
 music_start_slskd = true
 delete_disliked_music = true
 sync_music_ratings = true
 music_discovery_schedule = weekly
 music_discovery_size = 20
-# Optional: enable direct Aurral Favorites/Feedback & ListenBrainz Love/Hate sync from Plexamp ratings
+# Optional: enable direct Aurral Favorites/Feedback & ListenBrainz Love/Hate sync
 # aurral_user_api_key =
 # listenbrainz_token =
+
+[jellyfin]
+# Used for zero-touch Jellyfin Startup Wizard, library provisioning, and Jellyseerr wiring
+username = admin
+password = podmedia
+ui_culture = tr
+country = TR
+
+# [bazarr]
+# Optional subtitle provider accounts (6 zero-login free providers are already enabled automatically)
+# opensubtitles_user =
+# opensubtitles_pass =
+# subdl_api_key =

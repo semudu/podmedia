@@ -12,10 +12,85 @@ class DiskManager:
     def __init__(self, project_root):
         self.project_root = os.path.abspath(project_root)
         self.kernel32 = ctypes.windll.kernel32 if os.name == 'nt' else None
+        self._disk_config_path = os.path.join(self.project_root, "disk_config.json")
+
+    def _load_saved_disk(self):
+        try:
+            if os.path.exists(self._disk_config_path):
+                with open(self._disk_config_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                return data if isinstance(data, dict) else {}
+        except Exception:
+            pass
+        return {}
+
+    def _save_disk_info(self, letter, serial="", label=""):
+        try:
+            data = self._load_saved_disk()
+            data["target_letter"] = str(letter or "")
+            if serial:
+                data["target_serial"] = str(serial)
+            if label:
+                data["target_label"] = str(label)
+            data["folder_name"] = data.get("folder_name") or "media"
+            with open(self._disk_config_path, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+        except Exception:
+            pass
+
+    def get_saved_disk_letter(self):
+        return str(self._load_saved_disk().get("target_letter", "") or "")
 
     def list_available_drives(self):
-        """Scans and lists all external/secondary drives attached to the system (excluding C: and project drive)."""
+        """Scans and lists removable/external drives attached to the system."""
         drives = []
+        if os.name != 'nt':
+            import platform
+            sys_name = platform.system()
+            candidates = []
+            if sys_name == 'Darwin' and os.path.isdir('/Volumes'):
+                for entry in os.scandir('/Volumes'):
+                    if entry.is_dir():
+                        candidates.append(entry.path)
+            else:
+                for base in ('/media', '/run/media', '/mnt'):
+                    if os.path.isdir(base):
+                        try:
+                            for entry in os.scandir(base):
+                                if entry.is_dir():
+                                    if os.path.exists(os.path.join(entry.path, '.podmedia_disk_id')) or os.path.ismount(entry.path):
+                                        candidates.append(entry.path)
+                                    else:
+                                        for sub in os.scandir(entry.path):
+                                            if sub.is_dir():
+                                                candidates.append(sub.path)
+                        except Exception:
+                            pass
+            app_root = os.path.abspath(self.project_root)
+            for mpath in candidates:
+                if os.path.abspath(mpath) == app_root:
+                    continue
+                marker_file = os.path.join(mpath, '.podmedia_disk_id')
+                has_marker = os.path.exists(marker_file)
+                try:
+                    usage = shutil.disk_usage(mpath)
+                    free_gb = round(usage.free / (1024**3), 1)
+                    total_gb = round(usage.total / (1024**3), 1)
+                except Exception:
+                    free_gb, total_gb = 0.0, 0.0
+                drives.append({
+                    "letter": mpath,
+                    "label": os.path.basename(mpath.rstrip('/')) or mpath,
+                    "serial": "",
+                    "fs": "posix",
+                    "free_gb": free_gb,
+                    "total_gb": total_gb,
+                    "is_removable": True,
+                    "has_marker": has_marker,
+                    "is_selected": has_marker,
+                })
+            return drives
+
         if not self.kernel32:
             return drives
 
@@ -78,7 +153,9 @@ class DiskManager:
         for d in all_drives:
             # Match by marker file (.podmedia_disk_id) located directly on the drive root
             if d["has_marker"]:
-                media_path = os.path.join(d["letter"] + "\\", folder_name)
+                base_root = d["letter"] + "\\" if os.name == 'nt' and not d["letter"].endswith(('\\', '/')) else d["letter"]
+                media_path = os.path.join(base_root, folder_name)
+                self._save_disk_info(d["letter"], d.get("serial", ""), d.get("label", ""))
                 return {
                     "connected": True,
                     "letter": d["letter"],
@@ -99,11 +176,14 @@ class DiskManager:
         Registers the given drive as the PodMedia archive disk.
         Writes the .podmedia_disk_id marker file and creates target folders.
         """
-        drive_letter = drive_letter.upper().rstrip('\\').rstrip('/')
-        if not drive_letter.endswith(':'):
-            drive_letter += ':'
-
-        root = drive_letter + "\\"
+        if os.name == 'nt':
+            drive_letter = drive_letter.upper().rstrip('\\').rstrip('/')
+            if not drive_letter.endswith(':'):
+                drive_letter += ':'
+            root = drive_letter + "\\"
+        else:
+            drive_letter = drive_letter.rstrip('/') or '/'
+            root = drive_letter
         if not os.path.exists(root):
             return {"status": "error", "message": f"{drive_letter} sürücüsü bulunamadı."}
 
@@ -122,7 +202,8 @@ class DiskManager:
         # Clear marker from any other drive so only one active archive disk is designated
         for d in self.list_available_drives():
             if d["letter"] != drive_letter and d["has_marker"]:
-                old_marker = os.path.join(d["letter"] + "\\", '.podmedia_disk_id')
+                other_root = d["letter"] + "\\" if os.name == 'nt' else d["letter"]
+                old_marker = os.path.join(other_root, '.podmedia_disk_id')
                 try:
                     if os.path.exists(old_marker):
                         os.remove(old_marker)
@@ -142,6 +223,8 @@ class DiskManager:
                 json.dump(marker_data, f, indent=2)
         except Exception as e:
             print("Warning writing marker file:", e)
+
+        self._save_disk_info(drive_letter, serial, label)
 
         # Create target directories on the selected drive
         media_path = os.path.join(root, 'media')
@@ -274,16 +357,23 @@ class DiskManager:
         return False
 
     def wake_all_external_drives(self):
-        """Scans attached non-system drive letters and brings any offline volumes back online."""
+        """Brings the registered PodMedia external drive (or offline volumes if unconfigured) back online."""
         if not self.kernel32:
-            return
+            return False
+        saved_letter = self.get_saved_disk_letter().upper().rstrip('\\/')
+        if saved_letter and not saved_letter.endswith(':'):
+            saved_letter += ':'
+
         bitmask = self.kernel32.GetLogicalDrives()
         app_drive = os.path.splitdrive(self.project_root)[0].upper()
         sys_drive = os.environ.get('SystemDrive', 'C:').upper()
+        woken = False
 
         for i in range(26):
             if bitmask & (1 << i):
                 letter = f"{chr(65 + i)}:"
+                if saved_letter and letter != saved_letter:
+                    continue
                 root = letter + "\\"
                 drive_type = self.kernel32.GetDriveTypeW(root)
                 if drive_type in (2, 3) and letter != sys_drive and letter != app_drive:
@@ -297,7 +387,9 @@ class DiskManager:
                     )
                     if not res:
                         # Volume is present in logical drives bitmask but offline/unmounted -> wake it up
-                        self.wake_drive(letter)
+                        if self.wake_drive(letter):
+                            woken = True
+        return woken
 
     def safely_release_drive(self, drive_letter, power_down=False):
         """
@@ -411,17 +503,28 @@ class DiskManager:
         return False
 
     def release_all_external_drives(self, power_down=True):
-        """Releases, dismounts, and optionally powers down all detected external/secondary drives."""
+        """Safely releases, dismounts, and optionally powers down ONLY the registered PodMedia archive drive.
+        Never touches unrelated secondary or user drives."""
+        if os.name != 'nt':
+            return
         letters = set()
         active = self.get_active_disk()
         if active and active.get('letter'):
             letters.add(active['letter'][0].upper())
-        for d in self.list_available_drives():
-            if d.get('letter'):
-                letters.add(d['letter'][0].upper())
-        letters.update(['E', 'F', 'G'])
+        else:
+            saved_letter = self.get_saved_disk_letter()
+            if saved_letter and len(saved_letter) >= 2 and saved_letter[1] == ':':
+                letters.add(saved_letter[0].upper())
+
+        if not letters:
+            return
+
+        app_drive = os.path.splitdrive(self.project_root)[0].upper()
+        sys_drive = os.environ.get('SystemDrive', 'C:').upper()
 
         for l in letters:
+            if f"{l}:" in (sys_drive, app_drive):
+                continue
             self.safely_release_drive(l, power_down=power_down)
 
 # Global instance

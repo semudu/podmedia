@@ -36,20 +36,24 @@ def run_setup():
     scripts_dir = os.path.join(base_dir, "scripts")
     run_dir = os.path.join(base_dir, "run")
 
-    # 1. Dependency Checks & Installation
+    # 1. Dependency Checks & Installation (Podman OR Docker)
     print("[1/5] Checking Dependencies...")
-    if not check_command("podman"):
-        print(" [X] ERROR: 'podman' CLI is not installed or not in PATH.")
-        print("     Please install Podman from https://podman.io")
+    has_podman = check_command("podman")
+    has_docker = check_command("docker")
+    if not has_podman and not has_docker:
+        print(" [X] ERROR: Neither 'podman' nor 'docker' CLI is installed or in PATH.")
+        print("     Please install Podman (https://podman.io) or Docker (https://docker.com).")
         sys.exit(1)
-    else:
-        print(" [✓] Podman CLI detected.")
+    active_engine = "podman" if has_podman else "docker"
+    print(f" [✓] Container runtime detected: {active_engine.upper()} (podman={has_podman}, docker={has_docker})")
 
     req_file = os.path.join(base_dir, "requirements.txt")
     if os.path.exists(req_file):
         try:
-            print(" [i] Installing/Verifying Python requirements (pystray, Pillow, podman-compose)...")
+            print(" [i] Installing/Verifying Python requirements (pystray, Pillow, watchdog)...")
             subprocess.run([sys.executable, "-m", "pip", "install", "-r", req_file], check=True, capture_output=True)
+            if active_engine == "podman" and not check_command("podman-compose"):
+                subprocess.run([sys.executable, "-m", "pip", "install", "podman-compose>=1.0.6"], check=True, capture_output=True)
             print(" [✓] Python dependencies verified.")
         except Exception as e:
             print(" [!] Note: pip install completed with notice:", e)
@@ -76,6 +80,16 @@ def run_setup():
         "Plex Local Environment (services/plex/.env)"
     )
     copy_template_if_missing(
+        os.path.join(base_dir, "services", "jellyfin", ".env.example"),
+        os.path.join(base_dir, "services", "jellyfin", ".env"),
+        "Jellyfin Local Environment (services/jellyfin/.env)"
+    )
+    copy_template_if_missing(
+        os.path.join(base_dir, "services", "tools", "vpn", ".env.example"),
+        os.path.join(base_dir, "services", "tools", "vpn", ".env"),
+        "Gluetun VPN Environment (services/tools/vpn/.env)"
+    )
+    copy_template_if_missing(
         os.path.join(base_dir, "services", "tools", "slskd", "slskd.yml.example"),
         os.path.join(base_dir, "services", "tools", "slskd", "config", "slskd.yml"),
         "Slskd Downloader (services/tools/slskd/config/slskd.yml)"
@@ -94,6 +108,11 @@ def run_setup():
         os.path.join(base_dir, "services", "tools", "radarr", "config.xml.example"),
         os.path.join(base_dir, "services", "tools", "radarr", "config", "config.xml"),
         "Radarr Movies Management (services/tools/radarr/config/config.xml)"
+    )
+    copy_template_if_missing(
+        os.path.join(base_dir, "services", "tools", "prowlarr", "config.xml.example"),
+        os.path.join(base_dir, "services", "tools", "prowlarr", "config", "config.xml"),
+        "Prowlarr Indexers Management (services/tools/prowlarr/config/config.xml)"
     )
     copy_template_if_missing(
         os.path.join(base_dir, "services", "tools", "plextraktsync", "config.yml.example"),
@@ -116,6 +135,10 @@ def run_setup():
         os.path.join(media_dir, "movies"),
         os.path.join(media_dir, "series"),
         os.path.join(media_dir, "music"),
+        os.path.join(base_dir, "services", "jellyfin", "config"),
+        os.path.join(base_dir, "services", "tools", "bazarr", "config"),
+        os.path.join(base_dir, "services", "tools", "jellyseerr", "config"),
+        os.path.join(base_dir, "services", "tools", "vpn", "config"),
         os.path.join(base_dir, "services", "tools", "slskd", "config"),
         os.path.join(base_dir, "services", "tools", "qbittorrent", "config", "qBittorrent"),
         os.path.join(base_dir, "services", "tools", "sonarr", "config"),
@@ -158,19 +181,49 @@ def run_setup():
             kwargs['creationflags'] = subprocess.CREATE_NO_WINDOW
         return kwargs
 
-    # 4. Podman Health / VM Check
-    print("\n[4/5] Checking Podman Health...")
+    # Auto-replace placeholder API keys & YOUR_LAN_IP on fresh installs
+    try:
+        sys.path.insert(0, os.path.join(base_dir, "app"))
+        import bootstrapper
+        import network_watchdog
+        gen = bootstrapper.ensure_random_api_keys()
+        if gen:
+            print(f" [✓] Generated unique random API keys for: {', '.join(gen)}")
+        lan_ip = network_watchdog.detect_lan_ip()
+        if lan_ip and lan_ip != "127.0.0.1":
+            for env_p in (
+                os.path.join(base_dir, "services", "plex", ".env"),
+                os.path.join(base_dir, "services", "jellyfin", ".env"),
+            ):
+                if os.path.exists(env_p):
+                    with open(env_p, "r", encoding="utf-8") as ef:
+                        et = ef.read()
+                    if "YOUR_LAN_IP" in et:
+                        with open(env_p, "w", encoding="utf-8") as ef:
+                            ef.write(et.replace("YOUR_LAN_IP", lan_ip))
+                        print(f" [✓] Auto-detected LAN IP ({lan_ip}) in {os.path.relpath(env_p, base_dir)}")
+        sync_res = network_watchdog.sync_network_configuration()
+        if sync_res.get("changes"):
+            print(f" [✓] Synchronized network configuration: {', '.join(sync_res['changes'])}")
+    except Exception:
+        pass
+
+    # 4. Container Runtime Health / VM Check
+    print("\n[4/5] Checking Container Runtime Health...")
     system_os = platform.system()
-    res = subprocess.run(["podman", "info"], capture_output=True, text=True, **subproc_kwargs())
+    res = subprocess.run([active_engine, "info"], capture_output=True, text=True, **subproc_kwargs())
     if res.returncode != 0:
-        if system_os == "Linux":
-            print(" [!] Podman is not ready. Attempting to start user podman.socket...")
-            subprocess.run(["systemctl", "--user", "start", "podman.socket"], capture_output=True, text=True)
+        if active_engine == "podman":
+            if system_os == "Linux":
+                print(" [!] Podman is not ready. Attempting to start user podman.socket...")
+                subprocess.run(["systemctl", "--user", "start", "podman.socket"], capture_output=True, text=True)
+            else:
+                print(" [!] Podman machine is offline. Attempting start...")
+                subprocess.run(["podman", "machine", "start"], **subproc_kwargs())
         else:
-            print(" [!] Podman machine is offline. Attempting start...")
-            subprocess.run(["podman", "machine", "start"], **subproc_kwargs())
+            print(" [!] Docker daemon is offline. Please start Docker Desktop or Docker Engine.")
     else:
-        print(" [✓] Podman is active and running.")
+        print(f" [✓] {active_engine.capitalize()} is active and running.")
 
     # 5. OS-Specific Launcher & Stopper Script Generation (under scripts/, state under run/)
     print("\n[5/5] Generating OS-Specific Launcher & Stopper Scripts (scripts/ & run/)...")
@@ -295,7 +348,7 @@ def run_setup():
 
         write_bat("status.bat", (
             root_header
-            + f"curl.exe -s -o nul -f --connect-timeout 1 http://127.0.0.1:{server_port}/api/ping >nul 2>&1\n"
+            + f"\"%SystemRoot%\\System32\\curl.exe\" -s -o nul -f --connect-timeout 1 http://127.0.0.1:{server_port}/api/ping >nul 2>&1\n"
             + "if errorlevel 1 (\n"
             + "    if exist \"%RUN_DIR%\\podmedia.running\" del /f /q \"%RUN_DIR%\\podmedia.running\" >nul 2>&1\n"
             + "    if exist \"%RUN_DIR%\\video.running\" del /f /q \"%RUN_DIR%\\video.running\" >nul 2>&1\n"
@@ -317,6 +370,14 @@ def run_setup():
             + ")\n"
         ))
 
+        wsl_unmount_block = ""
+        if active_engine == "podman":
+            wsl_unmount_block = (
+                "for %%l in (e f g h d) do (\n"
+                "    if exist \"%%l:\\.podmedia_disk_id\" \"%SystemRoot%\\System32\\wsl.exe\" -d podman-machine-default -u root umount -l /mnt/%%l >nul 2>&1\n"
+                ")\n"
+            )
+
         write_bat("stop.bat", (
             root_header
             + "title PodMedia - Durduruluyor...\n\n"
@@ -328,31 +389,29 @@ def run_setup():
             + "if exist \"%RUN_DIR%\\video.running\" del /f /q \"%RUN_DIR%\\video.running\" >nul 2>&1\n"
             + "if exist \"%RUN_DIR%\\downloads.running\" del /f /q \"%RUN_DIR%\\downloads.running\" >nul 2>&1\n"
             + "if exist \"%RUN_DIR%\\music.running\" del /f /q \"%RUN_DIR%\\music.running\" >nul 2>&1\n"
-            + f"curl.exe -s -o nul -f --connect-timeout 2 --max-time 5 http://127.0.0.1:{server_port}/api/system/quit >nul 2>&1\n"
+            + f"\"%SystemRoot%\\System32\\curl.exe\" -s -o nul -f --connect-timeout 2 --max-time 5 http://127.0.0.1:{server_port}/api/system/quit >nul 2>&1\n"
             + "if not errorlevel 1 (\n"
             + "    echo [OK] PodMedia kapatma ve disk ayirma islemi baslatildi.\n"
             + "    exit /b 0\n"
             + ")\n\n"
             + "echo [1/3] PodMedia konteynerleri durduruluyor...\n"
-            + "for /f \"tokens=*\" %%i in ('podman ps -q --filter \"name=media_center_\"') do (\n"
+            + f"for /f \"tokens=*\" %%i in ('{active_engine} ps -q --filter \"name=media_center_\"') do (\n"
             + "    echo   - Durduruluyor: %%i\n"
-            + "    podman stop %%i >nul 2>&1\n"
+            + f"    {active_engine} stop %%i >nul 2>&1\n"
             + ")\n"
             + "echo   [OK] Tum PodMedia konteynerleri durduruldu.\n\n"
             + "echo.\n"
             + "echo [2/3] Harici disk baglantilari serbest birakiliyor...\n"
-            + "wsl -d podman-machine-default -u root umount -l /mnt/e >nul 2>&1\n"
-            + "wsl -d podman-machine-default -u root umount -l /mnt/f >nul 2>&1\n"
-            + "wsl -d podman-machine-default -u root umount -l /mnt/g >nul 2>&1\n"
-            + "schtasks /Run /TN \"PodMedia_Stop\" >nul 2>&1\n"
+            + wsl_unmount_block
+            + "\"%SystemRoot%\\System32\\schtasks.exe\" /Run /TN \"PodMedia_Stop\" >nul 2>&1\n"
             + f"\"{sys.executable}\" -c \"import sys; sys.path.append(r'%ROOT%\\app'); from disk_manager import disk_manager; disk_manager.release_all_external_drives()\" >nul 2>&1\n"
             + "echo   [OK] Harici disk baglantilari ve kilitleri guvenle ayrildi.\n\n"
             + "echo.\n"
             + "echo [3/3] PodMedia web sunucusu ve arka plan surecleri kapatiliyor...\n"
-            + f"for /f \"tokens=5\" %%a in ('netstat -aon ^| findstr :{server_port} ^| findstr LISTENING') do (\n"
-            + "    taskkill /F /PID %%a >nul 2>&1\n"
+            + f"for /f \"tokens=5\" %%a in ('\"%SystemRoot%\\System32\\netstat.exe\" -aon ^| \"%SystemRoot%\\System32\\findstr.exe\" :{server_port} ^| \"%SystemRoot%\\System32\\findstr.exe\" LISTENING') do (\n"
+            + "    \"%SystemRoot%\\System32\\taskkill.exe\" /F /PID %%a >nul 2>&1\n"
             + ")\n"
-            + "powershell -NoProfile -Command \"Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*app\\app.py*' -or $_.CommandLine -like '*app/app.py*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }\" >nul 2>&1\n"
+            + "\"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -Command \"Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*app\\app.py*' -or $_.CommandLine -like '*app/app.py*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }\" >nul 2>&1\n"
             + "echo   [OK] Web sunucusu ve izleme surecleri kapatildi.\n\n"
             + "echo.\n"
             + "echo ==================================================\n"
@@ -366,7 +425,7 @@ def run_setup():
             "Run 'scripts\\start.bat' to launch PodMedia.\n"
             " Run 'scripts\\start_video.bat' / 'scripts\\stop_video.bat' to control Video (Cinema) mode.\n"
             " Run 'scripts\\start_downloads.bat' / 'scripts\\stop_downloads.bat' to control Downloads mode.\n"
-            " Run 'scripts\\start_music.bat' / 'scripts\\stop_music.bat' to control Music (Plexamp) mode.\n"
+            " Run 'scripts\\start_music.bat' / 'scripts\\stop_music.bat' to control Music mode.\n"
             " Run 'scripts\\stop.bat' to stop PodMedia & sleep external drives."
         )
     else:
@@ -457,8 +516,8 @@ def run_setup():
             + "    exit 0\n"
             + "fi\n\n"
             + "echo \"[1/3] Stopping PodMedia containers...\"\n"
-            + "podman ps -q --filter \"name=media_center_\" | while read -r c; do\n"
-            + "    [ -n \"$c\" ] && podman stop \"$c\" >/dev/null 2>&1\n"
+            + f"{active_engine} ps -q --filter \"name=media_center_\" | while read -r c; do\n"
+            + f"    [ -n \"$c\" ] && {active_engine} stop \"$c\" >/dev/null 2>&1\n"
             + "done\n"
             + "echo \"[2/3] Releasing external drive mounts (if any)...\"\n"
             + f"\"{python_exe}\" -c \"import sys; sys.path.append('$ROOT_DIR/app'); from disk_manager import disk_manager; disk_manager.release_all_external_drives()\" >/dev/null 2>&1 || true\n"
@@ -472,7 +531,7 @@ def run_setup():
             "Run './scripts/start.sh' to launch PodMedia.\n"
             " Run './scripts/start_video.sh' / './scripts/stop_video.sh' to control Video (Cinema) mode.\n"
             " Run './scripts/start_downloads.sh' / './scripts/stop_downloads.sh' to control Downloads mode.\n"
-            " Run './scripts/start_music.sh' / './scripts/stop_music.sh' to control Music (Plexamp) mode.\n"
+            " Run './scripts/start_music.sh' / './scripts/stop_music.sh' to control Music mode.\n"
             " Run './scripts/stop.sh' to stop PodMedia & release external drives."
         )
 

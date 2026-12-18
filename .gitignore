@@ -16,6 +16,7 @@
 *.yml
 *.yaml
 !services/**/podman-compose.yml
+!.github/workflows/*.yml
 
 # Local environment, runtime state/PIDs & properties files
 config.properties
@@ -42,12 +43,15 @@ stop.sh
 status.bat
 status.sh
 
-# Python cache & virtual environments
+# Python cache, virtual environments & installer builds
 __pycache__/
 *.pyc
 .venv/
 env/
 venv/
+build/
+dist/
+*.spec
 
 # IDE & Tool directories
 .idea/

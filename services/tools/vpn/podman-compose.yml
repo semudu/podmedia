@@ -1,0 +1,50 @@
+version: "3.8"
+
+networks:
+  media_center_net:
+    name: media_center_net
+    driver: bridge
+
+services:
+  gluetun:
+    container_name: media_center_gluetun
+    image: qmcgaw/gluetun:latest
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      - VPN_SERVICE_PROVIDER=${VPN_SERVICE_PROVIDER:-custom}
+      - VPN_TYPE=${VPN_TYPE:-wireguard}
+      - WIREGUARD_PRIVATE_KEY=${WIREGUARD_PRIVATE_KEY:-}
+      - WIREGUARD_ADDRESSES=${WIREGUARD_ADDRESSES:-}
+      - OPENVPN_USER=${OPENVPN_USER:-}
+      - OPENVPN_PASSWORD=${OPENVPN_PASSWORD:-}
+      - SERVER_COUNTRIES=${SERVER_COUNTRIES:-}
+      - TZ=${TZ:-UTC}
+      - FIREWALL_OUTBOUND_SUBNETS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+    volumes:
+      - ./config:/gluetun:Z
+    ports:
+      - "8080:8080"
+      - "6881:6881"
+      - "6881:6881/udp"
+    networks:
+      - media_center_net
+    restart: unless-stopped
+
+  qbittorrent:
+    container_name: media_center_qbittorrent
+    image: lscr.io/linuxserver/qbittorrent:latest
+    network_mode: "container:media_center_gluetun"
+    depends_on:
+      - gluetun
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=${TZ:-UTC}
+      - WEBUI_PORT=8080
+    volumes:
+      - ../qbittorrent/config:/config:Z
+      - ${DOWNLOADS_DIR:-../../../downloads}:/downloads:Z
+    restart: unless-stopped

@@ -1,0 +1,52 @@
+name: PodMedia CI
+
+on:
+  push:
+    branches: [ main, feat/* ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Compile-check Python modules
+        run: python -m py_compile setup.py app/*.py app/providers/*.py tests/*.py
+
+      - name: Check frontend JavaScript & DOM IDs
+        run: |
+          node --check app/web/v1_extensions.js
+          python - << 'EOF'
+          import os, re, subprocess, tempfile
+          html = open("app/index.html", encoding="utf-8").read()
+          scripts = re.findall(r"<script>(.*?)</script>", html, re.S)
+          for idx, sc in enumerate(scripts):
+              with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as f:
+                  f.write(sc)
+                  p = f.name
+              try:
+                  res = subprocess.run(["node", "--check", p], capture_output=True, text=True)
+                  if res.returncode != 0:
+                      raise SystemExit(f"Inline script {idx} syntax error: {res.stderr}")
+              finally:
+                  os.unlink(p)
+          js = open("app/web/v1_extensions.js", encoding="utf-8").read()
+          ids = set(re.findall(r"el\('([^']+)'\)", js))
+          missing = [i for i in sorted(ids) if f'id="{i}"' not in html]
+          if missing:
+              raise SystemExit(f"Missing DOM IDs: {missing}")
+          print(f"Verified {len(scripts)} inline JS block(s) and {len(ids)} extension DOM IDs.")
+          EOF
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v

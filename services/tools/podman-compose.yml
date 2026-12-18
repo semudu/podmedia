@@ -12,7 +12,7 @@ services:
     environment:
       - PUID=1000
       - PGID=1000
-      - TZ=${TZ:-Europe/Istanbul}
+      - TZ=${TZ:-UTC}
     volumes:
       - ./radarr/config:/config:Z
       - ${MEDIA_DIR:-../../media}/movies:/movies:Z
@@ -32,7 +32,7 @@ services:
     environment:
       - PUID=1000
       - PGID=1000
-      - TZ=${TZ:-Europe/Istanbul}
+      - TZ=${TZ:-UTC}
     volumes:
       - ./sonarr/config:/config:Z
       - ${MEDIA_DIR:-../../media}/series:/series:Z
@@ -56,7 +56,7 @@ services:
     environment:
       - PUID=1000
       - PGID=1000
-      - TZ=${TZ:-Europe/Istanbul}
+      - TZ=${TZ:-UTC}
     volumes:
       - ./prowlarr/config:/config:Z
     ports:
@@ -73,7 +73,7 @@ services:
     environment:
       - PUID=1000
       - PGID=1000
-      - TZ=${TZ:-Europe/Istanbul}
+      - TZ=${TZ:-UTC}
       - WEBUI_PORT=8080
     volumes:
       - ./qbittorrent/config:/config:Z
@@ -103,7 +103,7 @@ services:
       - SLSKD_CONFIG=/app/slskd.yml
       - SLSKD_WEB__AUTHENTICATION__ENABLED=false
       - SLSKD_NO_AUTH=true
-      - TZ=${TZ:-Europe/Istanbul}
+      - TZ=${TZ:-UTC}
     volumes:
       - ./slskd/config/slskd.yml:/app/slskd.yml:Z
       - ./slskd/config:/app/data:Z
@@ -123,7 +123,7 @@ services:
     environment:
       - PUID=1000
       - PGID=1000
-      - TZ=${TZ:-Europe/Istanbul}
+      - TZ=${TZ:-UTC}
       - FILE_BROWSE_ROOTS=/media/music,/downloads
       - LIBRARY_FOLDER=/media/music
     volumes:
@@ -140,10 +140,50 @@ services:
     container_name: media_center_plextraktsync
     image: ghcr.io/taxel/plextraktsync:latest
     environment:
-      - TZ=${TZ:-Europe/Istanbul}
+      - TZ=${TZ:-UTC}
     volumes:
       - ./plextraktsync/config:/app/config:Z
     command: ["sh", "-c", "sleep 8; python -m plextraktsync sync || true; exec python -m plextraktsync watch"]
+    networks:
+      - media_center_net
+    restart: unless-stopped
+
+  bazarr:
+    container_name: media_center_bazarr
+    image: lscr.io/linuxserver/bazarr:latest
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=${TZ:-UTC}
+    volumes:
+      - ./bazarr/config:/config:Z
+      - ${MEDIA_DIR:-../../media}/movies:/movies:Z
+      - type: bind
+        source: ${EXTERNAL_MOVIES_DIR:-../../media_external_stub/movies}
+        target: /movies_external
+      - ${MEDIA_DIR:-../../media}/series:/tv:Z
+      - ${MEDIA_DIR:-../../media}/series:/series:Z
+      - type: bind
+        source: ${EXTERNAL_SERIES_DIR:-../../media_external_stub/series}
+        target: /tv_external
+      - type: bind
+        source: ${EXTERNAL_SERIES_DIR:-../../media_external_stub/series}
+        target: /series_external
+    ports:
+      - "6767:6767"
+    networks:
+      - media_center_net
+    restart: unless-stopped
+
+  jellyseerr:
+    container_name: media_center_jellyseerr
+    image: fallenbagel/jellyseerr:latest
+    environment:
+      - TZ=${TZ:-UTC}
+    volumes:
+      - ./jellyseerr/config:/app/config:Z
+    ports:
+      - "5055:5055"
     networks:
       - media_center_net
     restart: unless-stopped

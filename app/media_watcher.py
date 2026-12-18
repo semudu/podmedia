@@ -117,10 +117,10 @@ class MediaWatcher(threading.Thread):
         return default
 
     def are_containers_running(self):
-        """Quickly checks if any PodMedia containers are currently running."""
+        """Quickly checks if any PodMedia containers are currently running (Podman or Docker)."""
         try:
-            res = subprocess.run(['podman', 'ps', '-q', '--filter', 'name=media_center_'], capture_output=True, text=True, timeout=3, **subproc_kwargs())
-            return res.returncode == 0 and bool(res.stdout.strip())
+            import container_runtime
+            return bool(container_runtime.list_running_containers('media_center_'))
         except Exception:
             return False
 
@@ -240,32 +240,22 @@ class MediaWatcher(threading.Thread):
         return mapping
 
     def trigger_plex_refresh(self, category):
-        mapping = self.get_plex_section_mapping()
-        sec_id = mapping.get(category)
-        if sec_id:
-            url = f"http://localhost:32400/library/sections/{sec_id}/refresh"
-        else:
-            url = "http://localhost:32400/library/sections/all/refresh"
-            
+        """Triggers library scan on the active media server (Plex or Jellyfin)."""
         try:
-            req = urllib.request.Request(url, headers=_plex_headers())
-            urllib.request.urlopen(req, timeout=3)
-            print(f"[MediaWatcher] Triggered Plex section refresh for category '{category}' (section {sec_id})")
-        except Exception as e:
+            from providers import get_media_server_provider
+            prov = get_media_server_provider()
+            if prov.refresh_library(category):
+                print(f"[MediaWatcher] Triggered {prov.display_name} library refresh for '{category}'")
+        except Exception:
             pass
 
     def trigger_plex_empty_trash(self, category):
-        """Purges deleted items from Plex library when deliberate file deletion is detected."""
-        mapping = self.get_plex_section_mapping()
-        sec_id = mapping.get(category)
-        if sec_id:
-            url = f"http://localhost:32400/library/sections/{sec_id}/emptyTrash"
-        else:
-            url = "http://localhost:32400/library/sections/all/emptyTrash"
+        """Purges deleted items from the active media server (Plex or Jellyfin)."""
         try:
-            req = urllib.request.Request(url, headers=_plex_headers(), method='PUT')
-            urllib.request.urlopen(req, timeout=3)
-            print(f"[MediaWatcher] Triggered Plex section emptyTrash for category '{category}' (section {sec_id})")
+            from providers import get_media_server_provider
+            prov = get_media_server_provider()
+            if prov.empty_trash(category):
+                print(f"[MediaWatcher] Triggered {prov.display_name} emptyTrash for '{category}'")
         except Exception:
             pass
 
@@ -294,15 +284,21 @@ class MediaWatcher(threading.Thread):
             if not containers_active:
                 continue
 
-            # Periodic ImportListSync & watched-media watchlist/disk hygiene
+            # Periodic ImportListSync & watched-media watchlist/disk hygiene (feature-aware)
             now_ts = time.time()
-            if now_ts - self.last_import_list_sync >= self.import_list_sync_interval:
+            try:
+                import features as _feats_mod
+                _cur_feats = _feats_mod.get_features()
+            except Exception:
+                _cur_feats = {"enable_downloads": True, "enable_music": True}
+
+            if _cur_feats.get("enable_downloads", True) and (now_ts - self.last_import_list_sync >= self.import_list_sync_interval):
                 self.last_import_list_sync = now_ts
                 threading.Thread(target=sync_trakt_and_import_lists, daemon=True).start()
                 threading.Thread(target=cleanup_watched_media, args=(self.watched_media_action,), daemon=True).start()
 
-            # Periodic Plexamp music rating sync (Aurral + ListenBrainz), <2★ disliked cleanup & scheduled discovery downloads
-            if now_ts - self.last_music_cleanup >= 60:
+            # Periodic Music rating sync (Aurral + ListenBrainz), <2★ disliked cleanup & scheduled discovery downloads
+            if _cur_feats.get("enable_music", True) and (now_ts - self.last_music_cleanup >= 60):
                 self.last_music_cleanup = now_ts
                 if self.delete_disliked_music or self.sync_music_ratings:
                     threading.Thread(
@@ -867,15 +863,99 @@ def _parse_iso_ts(iso_str):
         return 0
 
 
+def _cleanup_watched_jellyfin(mode, delete_files, min_age, stub_mode):
+    """Manages watched/favorited movies for Jellyfin users and mirrors cleanup/exclusion into Radarr."""
+    try:
+        from providers import JellyfinProvider
+        import radarr_sonarr_sync
+
+        prov = JellyfinProvider()
+        if not prov.get_api_key() or not prov.is_online():
+            return
+
+        active_ids = prov.get_active_session_ids()
+        movies = prov.get_watched_movies()
+        if not movies:
+            return
+
+        now_ts = time.time()
+        radarr_key = radarr_sonarr_sync._get_api_key(os.path.join(radarr_sonarr_sync.RADARR_DIR, "config.xml"))
+        radarr_online = bool(radarr_key and radarr_sonarr_sync._is_service_online("http://127.0.0.1:7878", radarr_key))
+        radarr_movies = None
+        if radarr_online:
+            try:
+                radarr_movies = radarr_sonarr_sync._api_request("http://127.0.0.1:7878", radarr_key, "/api/v3/movie", timeout=5) or []
+            except Exception:
+                radarr_movies = []
+
+        cleaned_any = False
+        for item in movies:
+            iid = str(item.get("item_id", ""))
+            if not iid or iid in active_ids:
+                continue
+            tmdb_id = item.get("tmdb_id")
+            imdb_id = item.get("imdb_id")
+            watched = (item.get("view_count") or 0) > 0
+            is_fav = bool(item.get("rating"))
+            if not watched and not (mode == "delete_after_rating" and is_fav):
+                continue
+            if mode == "delete_after_rating" and not is_fav:
+                continue
+            ref_ts = max(item.get("last_viewed_ts") or 0, item.get("last_rated_ts") or 0, item.get("added_at") or 0)
+            if ref_ts > 0 and (now_ts - ref_ts) < min_age:
+                continue
+            if not delete_files and tmdb_id and radarr_sonarr_sync.is_media_excluded("movie", tmdb_id=tmdb_id, imdb_id=imdb_id):
+                continue
+
+            if tmdb_id:
+                radarr_sonarr_sync.exclude_and_purge_media(
+                    "movie",
+                    tmdb_id=tmdb_id,
+                    imdb_id=imdb_id,
+                    title=item.get("title", ""),
+                    year=item.get("year", 0),
+                    reason=f"jellyfin_watched_{mode}",
+                    cancel_queue=delete_files,
+                )
+            if not delete_files:
+                continue
+            if radarr_online and radarr_movies is not None and tmdb_id:
+                for rm in radarr_movies:
+                    if rm.get("tmdbId") == tmdb_id:
+                        rm_path = str(rm.get("path") or "")
+                        if stub_mode and rm_path.startswith("/movies_external/"):
+                            break
+                        mf_id = (rm.get("movieFile") or {}).get("id") or rm.get("movieFileId")
+                        if rm.get("monitored"):
+                            rm["monitored"] = False
+                            try:
+                                radarr_sonarr_sync._api_request("http://127.0.0.1:7878", radarr_key, f"/api/v3/movie/{rm['id']}", method="PUT", payload=rm, timeout=6)
+                            except Exception:
+                                pass
+                        if mf_id:
+                            try:
+                                radarr_sonarr_sync._api_request("http://127.0.0.1:7878", radarr_key, f"/api/v3/moviefile/{mf_id}", method="DELETE", timeout=8)
+                                cleaned_any = True
+                                print(f"🧹 [WatchedCleanup] Jellyfin deleted & excluded watched movie: {item.get('title')}")
+                            except Exception:
+                                pass
+                        break
+
+        if cleaned_any and not stub_mode:
+            prov.empty_trash("movies")
+    except Exception:
+        pass
+
+
 def cleanup_watched_media(mode="keep"):
-    """Manages watched/rated movies (Radarr) and TV shows (Sonarr) across Plex & Trakt:
+    """Manages watched/rated movies (Radarr) and TV shows (Sonarr) across Plex & Trakt (or Jellyfin):
     - 'keep': keeps media files on disk, but removes watched items from Plex & Trakt Watchlists
       and adds Import Exclusions so if manually deleted later they NEVER re-download.
-    - 'delete_after_rating': after watching/rating on Plex or Trakt (two-way synced first),
+    - 'delete_after_rating': after watching/rating on Plex, Jellyfin, or Trakt (two-way synced first),
       removes from Watchlists, adds Import Exclusion, unmonitors, and deletes media file(s).
-    - 'delete_after_24h': deletes 24 hours after watching (Plex or Trakt).
-    - 'delete_immediate': deletes ~10 minutes after watching (Plex or Trakt).
-    Always skips anything currently being streamed in Plex and skips when Plex runs in music-only stub mode."""
+    - 'delete_after_24h': deletes 24 hours after watching.
+    - 'delete_immediate': deletes ~10 minutes after watching.
+    Always skips anything currently being streamed and skips external-disk files when running in music-only stub mode."""
     if mode not in ("keep", "delete_after_rating", "delete_after_24h", "delete_immediate"):
         return
     if not _watched_cleanup_lock.acquire(blocking=False):
@@ -885,14 +965,20 @@ def cleanup_watched_media(mode="keep"):
         from datetime import datetime, timezone
         import radarr_sonarr_sync
         import podman_manager
+        import features
 
         plex_stub_mode = (podman_manager.get_plex_disk_mode() == "stub")
+        min_age = 86400 if mode == "delete_after_24h" else (60 if mode in ("keep", "delete_after_rating") else 600)
+        delete_files = mode in ("delete_after_rating", "delete_after_24h", "delete_immediate")
+
+        if features.get_features().get("media_server") == "jellyfin":
+            _cleanup_watched_jellyfin(mode, delete_files, min_age, plex_stub_mode)
+            return
+
         plex_token = _get_plex_token()
         if not plex_token:
             return
         headers = {"X-Plex-Token": plex_token, "Accept": "application/json"}
-        min_age = 86400 if mode == "delete_after_24h" else (60 if mode in ("keep", "delete_after_rating") else 600)
-        delete_files = mode in ("delete_after_rating", "delete_after_24h", "delete_immediate")
         now_ts = time.time()
 
         # 1. Check active Plex streaming sessions so we NEVER touch a file or series currently being played

@@ -406,19 +406,45 @@ def get_hub_summary(force=False):
     if not force and _summary_cache["data"] is not None and (now - _summary_cache["ts"] < 4):
         return _summary_cache["data"]
 
+    import features
+    import container_runtime
+    import network_watchdog
+    from providers import get_media_server_provider
+
+    feats = features.get_features()
+    provider = get_media_server_provider(feats["media_server"])
     containers, _ = podman_manager.get_container_states()
-    plex_int = _get_plex_integration(containers.get("media_center_plex", False))
+
+    ms_running = containers.get(provider.container_name, False)
+    media_server_int = provider.get_integration_info(ms_running)
+    plex_int = media_server_int if feats["media_server"] == "plex" else _get_plex_integration(containers.get("media_center_plex", False))
     trakt_int = _get_trakt_integration(containers.get("media_center_plextraktsync", False))
-    music_int = _get_music_ecosystem(containers.get("media_center_aurral", False))
-    downloads = _get_qbittorrent_downloads() if containers.get("media_center_qbittorrent") else {"online": False, "active_count": 0, "total_count": 0, "items": []}
-    radarr = _get_radarr_library() if containers.get("media_center_radarr") else {"online": False, "total": 0, "downloaded": 0, "missing": 0, "items": []}
-    sonarr = _get_sonarr_library() if containers.get("media_center_sonarr") else {"online": False, "total": 0, "downloaded": 0, "missing": 0, "items": []}
+    music_int = _get_music_ecosystem(containers.get("media_center_aurral", False)) if feats["enable_music"] else {"connected": False, "online": False}
+    downloads = (
+        _get_qbittorrent_downloads()
+        if (feats["enable_downloads"] and containers.get("media_center_qbittorrent"))
+        else {"online": False, "active_count": 0, "total_count": 0, "items": []}
+    )
+    radarr = (
+        _get_radarr_library()
+        if (feats["enable_downloads"] and containers.get("media_center_radarr"))
+        else {"online": False, "total": 0, "downloaded": 0, "missing": 0, "items": []}
+    )
+    sonarr = (
+        _get_sonarr_library()
+        if (feats["enable_downloads"] and containers.get("media_center_sonarr"))
+        else {"online": False, "total": 0, "downloaded": 0, "missing": 0, "items": []}
+    )
 
     combined_items = radarr["items"] + sonarr["items"]
     combined_items.sort(key=lambda x: x.get("added") or "", reverse=True)
 
     payload = {
+        "features": feats,
+        "runtime": container_runtime.get_runtime_info(),
+        "network": network_watchdog.get_network_summary(),
         "integrations": {
+            "media_server": media_server_int,
             "plex": plex_int,
             "trakt": trakt_int,
             "music": music_int,
@@ -434,162 +460,9 @@ def get_hub_summary(force=False):
             "shows_missing": sonarr["missing"],
             "items": combined_items[:120],
         },
-        "music": _get_music_summary(),
+        "music": _get_music_summary() if feats["enable_music"] else {"artists": 0, "albums": 0, "tracks": 0, "flac_tracks": 0, "lossy_tracks": 0, "flac_pct": 0, "size_gb": 0.0, "jobs_active": 0, "jobs_failed": 0},
         "downloads": downloads,
     }
     _summary_cache["ts"] = now
     _summary_cache["data"] = payload
     return payload
-
-
-def search_media(term, media_type="all"):
-    term = (term or "").strip()
-    if not term:
-        return {"results": [], "radarr_online": False, "sonarr_online": False}
-
-    results = []
-    radarr_online = False
-    sonarr_online = False
-    q = urllib.parse.quote(term)
-
-    if media_type in ("all", "movie"):
-        r_key = radarr_sonarr_sync._get_api_key(os.path.join(radarr_sonarr_sync.RADARR_DIR, "config.xml"))
-        if r_key and radarr_sonarr_sync._is_service_online("http://127.0.0.1:7878", r_key):
-            radarr_online = True
-            try:
-                existing = radarr_sonarr_sync._api_request("http://127.0.0.1:7878", r_key, "/api/v3/movie", timeout=5) or []
-                existing_ids = {m.get("tmdbId") for m in existing}
-                found = radarr_sonarr_sync._api_request("http://127.0.0.1:7878", r_key, f"/api/v3/movie/lookup?term={q}", timeout=10) or []
-                for m in found[:6]:
-                    poster = m.get("remotePoster") or ""
-                    if not poster:
-                        for img in m.get("images") or []:
-                            if img.get("coverType") == "poster" and img.get("remoteUrl"):
-                                poster = img["remoteUrl"]
-                                break
-                    results.append({
-                        "type": "movie",
-                        "id": m.get("tmdbId"),
-                        "title": m.get("title", ""),
-                        "year": m.get("year"),
-                        "overview": (m.get("overview") or "")[:180],
-                        "poster": poster,
-                        "already_added": m.get("tmdbId") in existing_ids,
-                    })
-            except Exception:
-                pass
-
-    if media_type in ("all", "show"):
-        s_key = radarr_sonarr_sync._get_api_key(os.path.join(radarr_sonarr_sync.SONARR_DIR, "config.xml"))
-        if s_key and radarr_sonarr_sync._is_service_online("http://127.0.0.1:8989", s_key):
-            sonarr_online = True
-            try:
-                existing = radarr_sonarr_sync._api_request("http://127.0.0.1:8989", s_key, "/api/v3/series", timeout=5) or []
-                existing_ids = {s.get("tvdbId") for s in existing}
-                found = radarr_sonarr_sync._api_request("http://127.0.0.1:8989", s_key, f"/api/v3/series/lookup?term={q}", timeout=10) or []
-                for s in found[:6]:
-                    poster = s.get("remotePoster") or ""
-                    if not poster:
-                        for img in s.get("images") or []:
-                            if img.get("coverType") == "poster" and img.get("remoteUrl"):
-                                poster = img["remoteUrl"]
-                                break
-                    results.append({
-                        "type": "show",
-                        "id": s.get("tvdbId"),
-                        "title": s.get("title", ""),
-                        "year": s.get("year"),
-                        "overview": (s.get("overview") or "")[:180],
-                        "poster": poster,
-                        "already_added": s.get("tvdbId") in existing_ids,
-                    })
-            except Exception:
-                pass
-
-    return {"results": results, "radarr_online": radarr_online, "sonarr_online": sonarr_online}
-
-
-def add_media_item(media_type, item_id):
-    if not item_id:
-        return {"status": "error", "message": "Missing media ID."}
-
-    try:
-        item_id_int = int(item_id)
-    except Exception:
-        return {"status": "error", "message": "Invalid media ID."}
-
-    if media_type == "movie":
-        key = radarr_sonarr_sync._get_api_key(os.path.join(radarr_sonarr_sync.RADARR_DIR, "config.xml"))
-        if not key or not radarr_sonarr_sync._is_service_online("http://127.0.0.1:7878", key):
-            return {"status": "error", "message": "İndirme Modu (Radarr) şu an kapalı."}
-        radarr_sonarr_sync.unexclude_media("movie", item_id_int)
-        existing = radarr_sonarr_sync._api_request("http://127.0.0.1:7878", key, f"/api/v3/movie?tmdbId={item_id_int}", timeout=5)
-        if existing:
-            m_obj = existing[0]
-            if not m_obj.get("hasFile"):
-                m_obj["monitored"] = True
-                radarr_sonarr_sync._api_request("http://127.0.0.1:7878", key, f"/api/v3/movie/{m_obj['id']}", method="PUT", payload=m_obj, timeout=6)
-                radarr_sonarr_sync.trigger_radarr_command("MoviesSearch", {"movieIds": [m_obj["id"]]})
-                _summary_cache["ts"] = 0
-                return {"status": "ok", "title": m_obj.get("title", "")}
-            return {"status": "ok", "message": "Zaten kütüphanede mevcut."}
-        lists = radarr_sonarr_sync._api_request("http://127.0.0.1:7878", key, "/api/v3/importlist", timeout=5) or []
-        q_id = lists[0].get("qualityProfileId") if lists else None
-        root_path = lists[0].get("rootFolderPath") if lists else None
-        if not q_id:
-            profs = radarr_sonarr_sync._api_request("http://127.0.0.1:7878", key, "/api/v3/qualityprofile", timeout=5) or []
-            q_id = profs[0]["id"] if profs else 1
-        if not root_path:
-            roots = radarr_sonarr_sync._api_request("http://127.0.0.1:7878", key, "/api/v3/rootfolder", timeout=5) or []
-            root_path = roots[0]["path"] if roots else "/movies"
-        lookup = radarr_sonarr_sync._api_request("http://127.0.0.1:7878", key, f"/api/v3/movie/lookup/tmdb?tmdbId={item_id_int}", timeout=12)
-        if not lookup:
-            return {"status": "error", "message": "Film bulunamadı."}
-        lookup["qualityProfileId"] = q_id
-        lookup["rootFolderPath"] = root_path
-        lookup["monitored"] = True
-        lookup["addOptions"] = {"monitor": "movieOnly", "searchForMovie": True}
-        radarr_sonarr_sync._api_request("http://127.0.0.1:7878", key, "/api/v3/movie", method="POST", payload=lookup, timeout=15)
-        radarr_sonarr_sync.reconcile_arr_deletions()
-        _summary_cache["ts"] = 0
-        return {"status": "ok", "title": lookup.get("title", "")}
-
-    elif media_type == "show":
-        key = radarr_sonarr_sync._get_api_key(os.path.join(radarr_sonarr_sync.SONARR_DIR, "config.xml"))
-        if not key or not radarr_sonarr_sync._is_service_online("http://127.0.0.1:8989", key):
-            return {"status": "error", "message": "İndirme Modu (Sonarr) şu an kapalı."}
-        radarr_sonarr_sync.unexclude_media("show", item_id_int)
-        existing = radarr_sonarr_sync._api_request("http://127.0.0.1:8989", key, f"/api/v3/series?tvdbId={item_id_int}", timeout=5)
-        if existing:
-            s_obj = existing[0]
-            stats = s_obj.get("statistics") or {}
-            if (stats.get("episodeFileCount") or 0) == 0:
-                s_obj["monitored"] = True
-                radarr_sonarr_sync._api_request("http://127.0.0.1:8989", key, f"/api/v3/series/{s_obj['id']}", method="PUT", payload=s_obj, timeout=6)
-                radarr_sonarr_sync.trigger_sonarr_command("SeriesSearch", {"seriesId": s_obj["id"]})
-                _summary_cache["ts"] = 0
-                return {"status": "ok", "title": s_obj.get("title", "")}
-            return {"status": "ok", "message": "Zaten kütüphanede mevcut."}
-        lists = radarr_sonarr_sync._api_request("http://127.0.0.1:8989", key, "/api/v3/importlist", timeout=5) or []
-        q_id = lists[0].get("qualityProfileId") if lists else None
-        root_path = lists[0].get("rootFolderPath") if lists else None
-        if not q_id:
-            profs = radarr_sonarr_sync._api_request("http://127.0.0.1:8989", key, "/api/v3/qualityprofile", timeout=5) or []
-            q_id = profs[0]["id"] if profs else 1
-        if not root_path:
-            roots = radarr_sonarr_sync._api_request("http://127.0.0.1:8989", key, "/api/v3/rootfolder", timeout=5) or []
-            root_path = roots[0]["path"] if roots else "/tv"
-        lookup_list = radarr_sonarr_sync._api_request("http://127.0.0.1:8989", key, f"/api/v3/series/lookup?term=tvdb:{item_id_int}", timeout=12) or []
-        if not lookup_list:
-            return {"status": "error", "message": "Dizi bulunamadı."}
-        lookup = lookup_list[0]
-        lookup["qualityProfileId"] = q_id
-        lookup["rootFolderPath"] = root_path
-        lookup["monitored"] = True
-        lookup["addOptions"] = {"searchForMissingEpisodes": True}
-        radarr_sonarr_sync._api_request("http://127.0.0.1:8989", key, "/api/v3/series", method="POST", payload=lookup, timeout=15)
-        radarr_sonarr_sync.reconcile_arr_deletions()
-        _summary_cache["ts"] = 0
-        return {"status": "ok", "title": lookup.get("title", "")}
-
-    return {"status": "error", "message": "Unsupported media type."}

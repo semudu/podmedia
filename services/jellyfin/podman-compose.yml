@@ -1,0 +1,30 @@
+version: "3.8"
+
+networks:
+  media_center_net:
+    name: media_center_net
+    driver: bridge
+
+services:
+  jellyfin:
+    container_name: media_center_jellyfin
+    hostname: ${JELLYFIN_HOSTNAME:-podmedia}
+    image: lscr.io/linuxserver/jellyfin:latest
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-UTC}
+      - JELLYFIN_PublishedServerUrl=${JELLYFIN_PublishedServerUrl:-http://localhost:8096}
+    volumes:
+      - ./config:/config:Z
+      - ${MEDIA_DIR:-../../media}:/media:Z
+      - type: bind
+        source: ${EXTERNAL_MEDIA_DIR:-../../media_external_stub}
+        target: /media_external
+    ports:
+      - "8096:8096"
+      - "7359:7359/udp"
+      - "1900:1900/udp"
+    networks:
+      - media_center_net
+    restart: unless-stopped

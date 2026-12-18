@@ -384,12 +384,34 @@ def get_settings():
     qbit = _read_qbit_limits()
     arr_ren = _read_arr_rename()
 
+    import features
+    import container_runtime
+    feats = features.get_features()
+    rt_info = container_runtime.get_runtime_info()
+
     return {
         "server_port": cfg.getint("server", "port", fallback=3000),
         "watchlist_sync_minutes": cfg.getint("automation", "watchlist_sync_minutes", fallback=5),
         "auto_update_enabled": cfg.getboolean("automation", "auto_update_enabled", fallback=True),
         "watched_media_action": cfg.get("automation", "watched_media_action", fallback="keep"),
         "disk_wake_policy": cfg.get("automation", "disk_wake_policy", fallback="media_only"),
+        "idle_exit": feats["idle_exit"],
+        "subtitle_languages": feats["subtitle_languages"],
+        "media_server": feats["media_server"],
+        "enable_downloads": feats["enable_downloads"],
+        "enable_music": feats["enable_music"],
+        "enable_bazarr": feats["enable_bazarr"],
+        "enable_vpn": feats["enable_vpn"],
+        "enable_jellyseerr": feats["enable_jellyseerr"],
+        "onboarding_completed": feats["onboarding_completed"],
+        "runtime": feats["runtime"],
+        "runtime_detected": rt_info["engine"],
+        "has_podman": rt_info["has_podman"],
+        "has_docker": rt_info["has_docker"],
+        "tailscale_enabled": feats["tailscale_enabled"],
+        "bazarr_opensubtitles_user": cfg.get("bazarr", "opensubtitles_user", fallback="").strip(),
+        "bazarr_opensubtitles_pass_set": bool(cfg.get("bazarr", "opensubtitles_pass", fallback="").strip()),
+        "bazarr_subdl_key_set": bool(cfg.get("bazarr", "subdl_api_key", fallback="").strip()),
         "music_start_slskd": cfg.getboolean("automation", "music_start_slskd", fallback=True),
         "delete_disliked_music": cfg.getboolean("automation", "delete_disliked_music", fallback=True),
         "sync_music_ratings": cfg.getboolean("automation", "sync_music_ratings", fallback=True),
@@ -409,7 +431,9 @@ def get_settings():
         "allowed_hosts": _read_allowed_hosts(),
         "plex_advertise_ip": plex_env.get("PLEX_ADVERTISE_IP", f"http://{_detect_local_ip()}:32400"),
         "plex_hostname": plex_env.get("PLEX_HOSTNAME", "podmedia"),
-        "timezone": plex_env.get("TZ", "Europe/Istanbul"),
+        "jellyfin_username": cfg.get("jellyfin", "username", fallback="admin").strip() or "admin",
+        "jellyfin_password_set": bool(cfg.get("jellyfin", "password", fallback="").strip()),
+        "timezone": plex_env.get("TZ", "UTC"),
         "trakt_available": trakt_cfg["available"],
         "trakt_sync_ratings": trakt_cfg["sync_ratings"],
         "trakt_sync_watched": trakt_cfg["sync_watched"],
@@ -472,8 +496,59 @@ def save_settings(payload):
     if new_lb_token:
         cfg.set("automation", "listenbrainz_token", new_lb_token)
 
+    jf_user = str(payload.get("jellyfin_username", "") or "").strip()
+    jf_pass = str(payload.get("jellyfin_password", "") or "").strip()
+    if jf_user or jf_pass:
+        if not cfg.has_section("jellyfin"):
+            cfg.add_section("jellyfin")
+        if jf_user:
+            cfg.set("jellyfin", "username", jf_user)
+        if jf_pass:
+            cfg.set("jellyfin", "password", jf_pass)
+
+    bazarr_changed = False
+    b_os_user = str(payload.get("bazarr_opensubtitles_user", "") or "").strip() if "bazarr_opensubtitles_user" in payload else None
+    b_os_pass = str(payload.get("bazarr_opensubtitles_pass", "") or "").strip() if "bazarr_opensubtitles_pass" in payload else ""
+    b_subdl_key = str(payload.get("bazarr_subdl_key", "") or "").strip() if "bazarr_subdl_key" in payload else ""
+    if b_os_user is not None or b_os_pass or b_subdl_key:
+        if not cfg.has_section("bazarr"):
+            cfg.add_section("bazarr")
+        if b_os_user is not None:
+            if b_os_user != cfg.get("bazarr", "opensubtitles_user", fallback=""):
+                bazarr_changed = True
+            cfg.set("bazarr", "opensubtitles_user", b_os_user)
+        if b_os_pass:
+            cfg.set("bazarr", "opensubtitles_pass", b_os_pass)
+            bazarr_changed = True
+        if b_subdl_key:
+            cfg.set("bazarr", "subdl_api_key", b_subdl_key)
+            bazarr_changed = True
+
     with open(CONFIG_PROPERTIES_PATH, "w", encoding="utf-8") as f:
         cfg.write(f)
+
+    # Persist modular [features] / runtime / idle_exit fields if supplied
+    feature_keys = (
+        "media_server", "enable_downloads", "enable_music", "enable_bazarr",
+        "enable_vpn", "enable_jellyseerr", "onboarding_completed",
+        "idle_exit", "runtime", "subtitle_languages", "tailscale_enabled",
+    )
+    import features
+    prev_feats = features.get_features()
+    feat_updates = {k: payload[k] for k in feature_keys if k in payload}
+    if feat_updates:
+        new_feats = features.save_features(feat_updates)
+        if prev_feats.get("subtitle_languages") != new_feats.get("subtitle_languages"):
+            bazarr_changed = True
+        # If the user intentionally switched media server or toggled VPN while modes are active, reconcile cleanly
+        if prev_feats.get("media_server") != new_feats.get("media_server"):
+            restart_targets.append("switch_media_server")
+            bazarr_changed = True
+        if prev_feats.get("enable_vpn") != new_feats.get("enable_vpn"):
+            restart_targets.append("reconcile_modes")
+            restart_targets.extend(["radarr", "sonarr"])
+    else:
+        new_feats = prev_feats
 
     if port != old_port:
         restart_targets.append("podmedia")
@@ -512,15 +587,28 @@ def save_settings(payload):
     if "auto_rename_media" in payload:
         _write_arr_rename(bool(payload.get("auto_rename_media", True)))
 
-    # Update AllowedHosts across Radarr, Sonarr, Prowlarr
+    # Update AllowedHosts across Radarr, Sonarr, Prowlarr (and queue live Bazarr sync)
     if "allowed_hosts" in payload:
         changed_arr = _write_allowed_hosts(payload.get("allowed_hosts", ""))
         restart_targets.extend(changed_arr)
+        bazarr_changed = True
+
+    if new_feats.get("enable_bazarr") and bazarr_changed:
+        try:
+            import bootstrapper
+            import threading
+            threading.Thread(
+                target=bootstrapper._bootstrap_bazarr,
+                kwargs={"wait_seconds": 4, "force_sync": True},
+                daemon=True,
+            ).start()
+        except Exception:
+            pass
 
     # Update Plex .env, Preferences.xml customConnections & PlexTraktSync servers.yml
     plex_ip = str(payload.get("plex_advertise_ip", old_env.get("PLEX_ADVERTISE_IP", ""))).strip()
     plex_host = str(payload.get("plex_hostname", old_env.get("PLEX_HOSTNAME", "podmedia"))).strip() or "podmedia"
-    tz = str(payload.get("timezone", old_env.get("TZ", "Europe/Istanbul"))).strip() or "UTC"
+    tz = str(payload.get("timezone", old_env.get("TZ", "UTC"))).strip() or "UTC"
     if (
         plex_ip != old_env.get("PLEX_ADVERTISE_IP", "")
         or plex_host != old_env.get("PLEX_HOSTNAME", "")
@@ -593,7 +681,7 @@ def reset_to_defaults():
         "allowed_hosts": f"localhost,127.0.0.1,*.local,{local_ip}",
         "plex_advertise_ip": f"http://{local_ip}:32400",
         "plex_hostname": "podmedia",
-        "timezone": "Europe/Istanbul",
+        "timezone": "UTC",
         "trakt_sync_ratings": True,
         "trakt_sync_watched": True,
         "trakt_scrobble_threshold": 80,
@@ -615,22 +703,38 @@ def restart_services_generator(target_csv=""):
         yield "[i] Çalışan servis bulunamadı.\n"
         return
 
+    import container_runtime
+    rt_cli = container_runtime.cli()
     services_dir = os.path.join(PROJECT_ROOT, "services")
     for svc in requested:
         if svc == "podmedia":
+            continue
+        if svc in ("switch_media_server", "reconcile_modes"):
+            active_modes = {m for m in podman_manager.VALID_MODES if podman_manager.is_mode_state_active(m)}
+            if active_modes:
+                yield "[+] Reconciling active services with updated configuration...\n"
+                for log in podman_manager.reconcile_modes(active_modes):
+                    yield log
+                sync_targets = {"radarr", "sonarr", "bazarr"} if svc == "switch_media_server" else {"radarr", "sonarr"}
+                wait_sec = 15 if svc == "switch_media_server" else 10
+                try:
+                    import bootstrapper
+                    bootstrapper.run_auto_bootstrap(async_mode=True, targets=sync_targets, wait_seconds=wait_sec)
+                except Exception:
+                    pass
             continue
         cname = f"media_center_{svc}"
         if not states.get(cname, False):
             yield f"[i] {svc.upper()} şu an kapalı (yeniden başlatma atlandı).\n"
             continue
-        if svc == "plex":
-            # Force recreate so updated .env (PLEX_ADVERTISE_IP, TZ, PLEX_HOSTNAME) takes effect
-            yield "[+] Recreating Plex container with updated environment...\n"
-            for log in podman_manager.run_command_generator("podman-compose up -d --force-recreate plex", cwd=os.path.join(services_dir, "plex")):
+        if svc in ("plex", "jellyfin"):
+            yield f"[+] Recreating {svc.capitalize()} container with updated environment...\n"
+            cmd = container_runtime.compose_up_cmd(svc, force_recreate=True)
+            for log in podman_manager.run_command_generator(cmd, cwd=os.path.join(services_dir, svc)):
                 yield log
         else:
             yield f"[+] Restarting {svc.upper()} ({cname})...\n"
-            for log in podman_manager.run_command_generator(f"podman restart {cname}"):
+            for log in podman_manager.run_command_generator(f"{rt_cli} restart {cname}"):
                 yield log
 
     yield "\n[✓] SERVİSLER YENİDEN BAŞLATILDI — Ayarlar aktif!\n"

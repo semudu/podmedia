@@ -45,9 +45,17 @@ class PodMediaTrayApp:
         self._state = {
             "groups": {"video": False, "downloads": False, "music": False},
             "containers": {},
+            "features": {},
             "is_busy": False,
             "trakt_configured": podman_manager.is_plextraktsync_configured(),
         }
+
+    def _media_server(self):
+        return (self._state.get("features") or {}).get("media_server", "plex")
+
+    def _is_feat(self, key, default=True):
+        feats = self._state.get("features") or {}
+        return bool(feats.get(key, default))
 
     def _refresh_state_once(self):
         try:
@@ -57,6 +65,7 @@ class PodMediaTrayApp:
             new_state = {
                 "groups": data.get("groups") or {"video": False, "downloads": False, "music": False},
                 "containers": data.get("containers") or {},
+                "features": data.get("features") or {},
                 "is_busy": bool(data.get("is_busy", False)),
                 "trakt_configured": bool(data.get("trakt_configured", False)),
             }
@@ -101,8 +110,14 @@ class PodMediaTrayApp:
     def open_app(self, icon=None, item=None):
         webbrowser.open(f"http://localhost:{self.port}")
 
+    def open_player(self, icon=None, item=None):
+        if self._media_server() == "jellyfin":
+            webbrowser.open("http://localhost:8096")
+        else:
+            webbrowser.open("http://localhost:32400/web")
+
     def open_plex(self, icon=None, item=None):
-        webbrowser.open("http://localhost:32400/web")
+        self.open_player(icon, item)
 
     def open_aurral(self, icon=None, item=None):
         webbrowser.open("http://127.0.0.1:3001")
@@ -150,6 +165,13 @@ class PodMediaTrayApp:
         os._exit(0)
 
     def build_menu(self):
+        def _player_label(item):
+            return "Open Jellyfin Player" if self._media_server() == "jellyfin" else "Open Plex Player"
+
+        def _player_running(item):
+            cname = "media_center_jellyfin" if self._media_server() == "jellyfin" else "media_center_plex"
+            return bool(self._state["containers"].get(cname, False))
+
         return pystray.Menu(
             pystray.MenuItem(
                 f"Open PodMedia (:{self.port})",
@@ -157,14 +179,15 @@ class PodMediaTrayApp:
                 default=True,
             ),
             pystray.MenuItem(
-                "Open Plex Player",
-                self.open_plex,
-                enabled=lambda item: bool(self._state["containers"].get("media_center_plex", False)),
+                _player_label,
+                self.open_player,
+                enabled=_player_running,
             ),
             pystray.MenuItem(
                 "Open Music Discovery (Aurral)",
                 self.open_aurral,
                 enabled=lambda item: bool(self._state["containers"].get("media_center_aurral", False)),
+                visible=lambda item: self._is_feat("enable_music", True),
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
@@ -178,12 +201,14 @@ class PodMediaTrayApp:
                 self.toggle_mode("downloads"),
                 checked=lambda item: bool(self._state["groups"].get("downloads", False)),
                 enabled=lambda item: not self._state["is_busy"],
+                visible=lambda item: self._is_feat("enable_downloads", True),
             ),
             pystray.MenuItem(
                 "Music Library",
                 self.toggle_mode("music"),
                 checked=lambda item: bool(self._state["groups"].get("music", False)),
                 enabled=lambda item: not self._state["is_busy"],
+                visible=lambda item: self._is_feat("enable_music", True),
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
@@ -199,7 +224,7 @@ class PodMediaTrayApp:
             pystray.MenuItem(
                 "Sync Watchlist (Trakt)",
                 self.sync_trakt_watchlist,
-                visible=lambda item: bool(self._state.get("trakt_configured", False)),
+                visible=lambda item: (self._media_server() == "plex") and bool(self._state.get("trakt_configured", False)),
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
