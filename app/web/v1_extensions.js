@@ -106,11 +106,11 @@
             nameEl.innerText = SERVICE_LABELS[svc] || svc;
             left.appendChild(nameEl);
 
-            const curPill = document.createElement('span');
-            curPill.className = 'svc-ver-pill' + (info.is_overridden ? ' custom' : '');
-            curPill.title = `${info.repo || ''}:${activeTag}`;
-            curPill.innerText = shortTagLabel(activeTag);
-            left.appendChild(curPill);
+            const curVerEl = document.createElement('span');
+            curVerEl.className = 'svc-ver-text';
+            curVerEl.title = `${info.repo || ''}:${activeTag}`;
+            curVerEl.innerText = shortTagLabel(activeTag);
+            left.appendChild(curVerEl);
 
             if (info.update_available) {
                 const arrow = document.createElement('span');
@@ -141,10 +141,10 @@
                 const rbBtn = document.createElement('button');
                 rbBtn.type = 'button';
                 rbBtn.className = 'btn btn-sm btn-ver btn-ver-rollback';
-                rbBtn.innerText = tr ? '↺ Geri Al' : '↺ Rollback';
+                rbBtn.innerText = `↺ ${shortTagLabel(rbTarget)}`;
                 rbBtn.title = tr
-                    ? `Önceki / ana sürüme dön (${rbTarget})`
-                    : `Roll back to previous / baseline tag (${rbTarget})`;
+                    ? `${rbTarget} sürümüne geri dön`
+                    : `Revert to ${rbTarget}`;
                 rbBtn.onclick = () => rollbackServiceImage(svc);
                 actions.appendChild(rbBtn);
             }
@@ -173,14 +173,13 @@
                 availCount++;
             }
 
-            const existingWrap = right.querySelector('.svc-ver-wrap');
-            if (!hasUpd) {
-                // Keep main service rows completely clean when no verified update is pending
-                if (existingWrap) existingWrap.remove();
+            const curTag = info.running_tag || info.active_tag || info.pinned_tag || '';
+            const verTag = info.verified_tag || '';
+            let wrap = right.querySelector('.svc-ver-wrap');
+            if (!curTag && !hasUpd) {
+                if (wrap) wrap.remove();
                 return;
             }
-
-            let wrap = existingWrap;
             if (!wrap) {
                 wrap = document.createElement('span');
                 wrap.className = 'svc-ver-wrap';
@@ -188,17 +187,25 @@
             }
             wrap.innerHTML = '';
 
-            const curTag = info.running_tag || info.active_tag || info.pinned_tag || '';
-            const verTag = info.verified_tag || '';
-            const upBtn = document.createElement('button');
-            upBtn.type = 'button';
-            upBtn.className = 'btn btn-sm btn-ver btn-ver-update';
-            upBtn.innerText = tr ? '↑ Güncelle' : '↑ Update';
-            upBtn.title = tr
-                ? `Yeni doğrulanmış sürüm: ${curTag} → ${verTag}`
-                : `New verified release: ${curTag} → ${verTag}`;
-            upBtn.onclick = () => updateServiceImage(svc);
-            wrap.appendChild(upBtn);
+            if (curTag) {
+                const verText = document.createElement('span');
+                verText.className = 'svc-ver-text';
+                verText.title = `${info.repo || ''}:${curTag}`;
+                verText.innerText = shortTagLabel(curTag);
+                wrap.appendChild(verText);
+            }
+
+            if (hasUpd) {
+                const upBtn = document.createElement('button');
+                upBtn.type = 'button';
+                upBtn.className = 'btn btn-sm btn-ver btn-ver-update';
+                upBtn.innerText = tr ? '↑ Güncelle' : '↑ Update';
+                upBtn.title = tr
+                    ? `Yeni doğrulanmış sürüm: ${curTag} → ${verTag}`
+                    : `New verified release: ${curTag} → ${verTag}`;
+                upBtn.onclick = () => updateServiceImage(svc);
+                wrap.appendChild(upBtn);
+            }
         });
 
         const topBtn = el('admin-updates-btn');

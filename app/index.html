@@ -19,8 +19,8 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/web/base.css?v=1.2.1">
-    <link rel="stylesheet" href="/web/v1_extensions.css?v=1.2.1">
+    <link rel="stylesheet" href="/web/base.css?v=1.2.3">
+    <link rel="stylesheet" href="/web/v1_extensions.css?v=1.2.3">
 </head>
 <body>
 
@@ -721,7 +721,7 @@
                     </div>
                 </div>
 
-                <div class="settings-group-title" data-i18n="setGroupVersions">Servis Sürümleri &amp; Geri Alma</div>
+                <div class="settings-group-title" data-i18n="setGroupVersions">Servis Sürümleri &amp; Güncelleme</div>
                 <div class="ver-mgmt-bar">
                     <button type="button" class="btn btn-sm" id="btn-check-verified-updates" onclick="PodMediaV1.checkVerifiedUpdatesNow()" data-i18n="checkVerifiedBtn">Doğrulanmış Sürümleri Kontrol Et</button>
                     <span class="eco-sub" id="verified-catalog-meta"></span>
@@ -888,7 +888,7 @@
                 setGroupNetwork: 'Plex, Trakt & Ağ',
                 setGroupMusic: 'Müzik & Slskd',
                 setGroupSystem: 'Sistem & Modüller',
-                setGroupVersions: 'Servis Sürümleri & Geri Alma',
+                setGroupVersions: 'Servis Sürümleri & Güncelleme',
                 checkVerifiedBtn: 'Doğrulanmış Sürümleri Kontrol Et',
                 lblSubtitleLangs: 'Altyazı Dilleri (Bazarr • ISO Kodu)',
                 lblBazarrSubdlKey: 'SubDL API Anahtarı (Opsiyonel)',
@@ -1103,7 +1103,7 @@
                 setGroupNetwork: 'Plex, Trakt & Network',
                 setGroupMusic: 'Music & Slskd',
                 setGroupSystem: 'System & Modules',
-                setGroupVersions: 'Service Versions & Rollback',
+                setGroupVersions: 'Service Versions & Updates',
                 checkVerifiedBtn: 'Check Verified Updates',
                 lblSubtitleLangs: 'Subtitle Languages (Bazarr • ISO Code)',
                 lblBazarrSubdlKey: 'SubDL API Key (Optional)',
@@ -1357,10 +1357,26 @@
             }
         }
 
+        let _langSyncedOnce = false;
+        let _lastLangWriteAt = 0;
+
+        async function syncLanguageToBackend(lang) {
+            try {
+                await fetch('/api/features', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ui_language: lang })
+                });
+            } catch (err) {}
+        }
+
         function toggleLanguage() {
             currentLang = currentLang === 'tr' ? 'en' : 'tr';
             localStorage.setItem('podmedia_lang', currentLang);
+            _langSyncedOnce = true;
+            _lastLangWriteAt = Date.now();
             applyLanguage();
+            syncLanguageToBackend(currentLang);
         }
 
         /* =========================================================
@@ -1371,6 +1387,27 @@
                 const res = await fetch('/api/status');
                 const data = await res.json();
                 lastStatusData = data;
+                const backendLang = (data && data.features && data.features.ui_language) || '';
+                if (!_langSyncedOnce) {
+                    _langSyncedOnce = true;
+                    const storedLang = localStorage.getItem('podmedia_lang');
+                    if (storedLang === 'tr' || storedLang === 'en') {
+                        if (backendLang !== storedLang) {
+                            _lastLangWriteAt = Date.now();
+                            syncLanguageToBackend(storedLang);
+                        }
+                    } else if (backendLang === 'tr' || backendLang === 'en') {
+                        if (currentLang !== backendLang) {
+                            currentLang = backendLang;
+                            localStorage.setItem('podmedia_lang', currentLang);
+                            applyLanguage();
+                        }
+                    }
+                } else if ((backendLang === 'tr' || backendLang === 'en') && backendLang !== currentLang && (Date.now() - _lastLangWriteAt > 4000)) {
+                    currentLang = backendLang;
+                    localStorage.setItem('podmedia_lang', currentLang);
+                    applyLanguage();
+                }
                 updateUI(data);
             } catch (err) {}
         }
@@ -2431,6 +2468,6 @@
         </div>
     </div>
 
-    <script src="/web/v1_extensions.js?v=1.0.3"></script>
+    <script src="/web/v1_extensions.js?v=1.2.3"></script>
 </body>
 </html>

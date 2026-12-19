@@ -51,3 +51,7 @@ country = TR
 # opensubtitles_user =
 # opensubtitles_pass =
 # subdl_api_key =
+
+# [ui]
+# Optional UI & system tray language override (auto-synced from the TR/EN toggle): en | tr
+# language = en

@@ -129,12 +129,12 @@ class PodMediaTrayApp:
         self.on_quit_callback = on_quit_callback
         self.icon = None
         self._stop_poller = False
-        self.lang = _detect_tray_lang()
         initial_feats = {}
         try:
             initial_feats = features.get_features() or {}
         except Exception:
             initial_feats = {}
+        self.lang = self._resolve_lang(initial_feats)
         saved_disk = False
         try:
             from disk_manager import disk_manager
@@ -151,6 +151,22 @@ class PodMediaTrayApp:
             "external_disk": {"connected": False},
             "has_registered_disk": saved_disk,
         }
+
+    def _resolve_lang(self, feats=None):
+        ui_lang = str((feats or {}).get("ui_language", "") or "").strip().lower()
+        if ui_lang in ("tr", "en"):
+            return ui_lang
+        return _detect_tray_lang()
+
+    def apply_features(self, feats):
+        feats_dict = dict(feats or {})
+        self._state["features"] = feats_dict
+        self.lang = self._resolve_lang(feats_dict)
+        if self.icon is not None:
+            try:
+                self.icon.update_menu()
+            except Exception:
+                pass
 
     def _tr(self, key):
         lang_map = _TRAY_STRINGS.get(self.lang, _TRAY_STRINGS["en"])
@@ -191,7 +207,9 @@ class PodMediaTrayApp:
                 "external_disk": ext_disk,
                 "has_registered_disk": has_reg,
             }
-            changed = (new_state != self._state)
+            new_lang = self._resolve_lang(new_state["features"])
+            changed = (new_state != self._state) or (new_lang != self.lang)
+            self.lang = new_lang
             self._state = new_state
             if changed and self.icon:
                 try:
@@ -339,7 +357,7 @@ class PodMediaTrayApp:
 
         return pystray.Menu(
             pystray.MenuItem(
-                self._tr("open_app").format(port=self.port),
+                lambda item: self._tr("open_app").format(port=self.port),
                 self.open_app,
                 default=True,
             ),
@@ -349,33 +367,33 @@ class PodMediaTrayApp:
                 enabled=_player_running,
             ),
             pystray.MenuItem(
-                self._tr("open_jellyseerr"),
+                lambda item: self._tr("open_jellyseerr"),
                 self.open_jellyseerr,
                 enabled=lambda item: bool(self._state["containers"].get("media_center_jellyseerr", False)),
                 visible=lambda item: self._is_feat("enable_jellyseerr", False),
             ),
             pystray.MenuItem(
-                self._tr("open_aurral"),
+                lambda item: self._tr("open_aurral"),
                 self.open_aurral,
                 enabled=lambda item: bool(self._state["containers"].get("media_center_aurral", False)),
                 visible=lambda item: self._is_feat("enable_music", False),
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
-                self._tr("mode_video"),
+                lambda item: self._tr("mode_video"),
                 self.toggle_mode("video"),
                 checked=lambda item: bool(self._state["groups"].get("video", False)),
                 enabled=lambda item: not self._state["is_busy"],
             ),
             pystray.MenuItem(
-                self._tr("mode_downloads"),
+                lambda item: self._tr("mode_downloads"),
                 self.toggle_mode("downloads"),
                 checked=lambda item: bool(self._state["groups"].get("downloads", False)),
                 enabled=lambda item: not self._state["is_busy"],
                 visible=lambda item: self._is_feat("enable_downloads", False),
             ),
             pystray.MenuItem(
-                self._tr("mode_music"),
+                lambda item: self._tr("mode_music"),
                 self.toggle_mode("music"),
                 checked=lambda item: bool(self._state["groups"].get("music", False)),
                 enabled=lambda item: not self._state["is_busy"],
@@ -383,13 +401,13 @@ class PodMediaTrayApp:
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
-                self._tr("start_all"),
+                lambda item: self._tr("start_all"),
                 self.start_all_services,
                 enabled=lambda item: not self._state["is_busy"],
                 visible=lambda item: self._multi_mode_enabled(),
             ),
             pystray.MenuItem(
-                self._tr("stop_all"),
+                lambda item: self._tr("stop_all"),
                 self.stop_all_services,
                 enabled=lambda item: not self._state["is_busy"],
                 visible=lambda item: self._multi_mode_enabled(),
@@ -401,19 +419,19 @@ class PodMediaTrayApp:
                 visible=lambda item: bool(self._state.get("has_registered_disk")),
             ),
             pystray.MenuItem(
-                self._tr("sync_trakt"),
+                lambda item: self._tr("sync_trakt"),
                 self.sync_trakt_watchlist,
                 visible=lambda item: (self._media_server() == "plex") and bool(self._state.get("trakt_configured", False)),
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
-                self._tr("autostart"),
+                lambda item: self._tr("autostart"),
                 self.toggle_autostart,
                 checked=lambda item: autostart.is_autostart_enabled(),
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
-                self._tr("quit"),
+                lambda item: self._tr("quit"),
                 self.quit_app,
             ),
         )

@@ -744,6 +744,11 @@ class AppHandler(BaseHTTPRequestHandler):
                 updated = features.save_features(payload)
                 import hub_api
                 hub_api._summary_cache["ts"] = 0
+                if _active_tray is not None:
+                    try:
+                        _active_tray.apply_features(updated)
+                    except Exception:
+                        pass
                 self.send_json({"status": "ok", "features": updated})
             except Exception as e:
                 self.send_json({"status": "error", "message": str(e)}, 400)

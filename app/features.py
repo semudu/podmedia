@@ -5,6 +5,7 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_FILE = os.path.join(PROJECT_ROOT, "config.properties")
 
 VALID_MEDIA_SERVERS = ("jellyfin", "plex")
+VALID_UI_LANGUAGES = ("tr", "en")
 
 
 def _detect_legacy_defaults():
@@ -66,6 +67,9 @@ def get_features():
 
     tailscale_enabled = cfg.getboolean("network", "tailscale_enabled", fallback=False)
     subtitle_languages = cfg.get("automation", "subtitle_languages", fallback="tr,en").strip() or "tr,en"
+    ui_language = cfg.get("ui", "language", fallback="").strip().lower()
+    if ui_language not in VALID_UI_LANGUAGES:
+        ui_language = ""
 
     enabled_modes = ["video"]
     if enable_downloads:
@@ -92,6 +96,7 @@ def get_features():
         "runtime": runtime_pref,
         "tailscale_enabled": tailscale_enabled,
         "subtitle_languages": subtitle_languages,
+        "ui_language": ui_language,
         "enabled_modes": enabled_modes,
         "player": player_meta,
     }
@@ -138,6 +143,12 @@ def save_features(updates):
                 pass
     if "tailscale_enabled" in updates:
         cfg.set("network", "tailscale_enabled", "true" if bool(updates["tailscale_enabled"]) else "false")
+    if "ui_language" in updates:
+        lang = str(updates["ui_language"] or "").strip().lower()
+        if lang in VALID_UI_LANGUAGES:
+            if not cfg.has_section("ui"):
+                cfg.add_section("ui")
+            cfg.set("ui", "language", lang)
 
     with open(CONFIG_FILE, "w", encoding="utf-8") as f:
         cfg.write(f)

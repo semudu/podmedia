@@ -1028,6 +1028,19 @@ input:checked + .slider:before { transform: translateX(20px); }
     flex-wrap: wrap;
 }
 
+.svc-ver-text {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.70rem;
+    font-weight: 500;
+    color: var(--text-muted);
+    opacity: 0.68;
+    letter-spacing: -0.01em;
+    padding: 0 3px;
+    cursor: default;
+    user-select: text;
+    white-space: nowrap;
+}
+
 .svc-ver-pill {
     font-family: 'JetBrains Mono', monospace;
     font-size: 0.69rem;

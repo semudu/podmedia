@@ -1170,15 +1170,18 @@ class TestPodMediaV1Core(unittest.TestCase):
                 self.assertTrue(run_cmds[0][2])  # preserved force_stub=True for gluetun
                 self.assertIn("qbittorrent", run_cmds[1][0])
 
-                # Batch status uses list_container_states_and_images cleanly
+                # Legacy / never-updated containers must NOT trigger false rollback or custom flag
                 with mock.patch.object(container_runtime, "list_container_states_and_images", return_value={
                     "media_center_plex": {"image": "lscr.io/linuxserver/plex:latest", "running": True},
                 }):
                     st_map = image_manager.get_all_image_status(force=True)
                 self.assertEqual(len(st_map), len(image_manager.PINNED_IMAGES))
                 self.assertTrue(st_map["plex"]["is_running"])
-                self.assertTrue(st_map["plex"]["is_overridden"])
+                self.assertFalse(st_map["plex"]["is_overridden"])
+                self.assertFalse(st_map["plex"]["can_rollback"])
                 self.assertEqual(st_map["plex"]["running_tag"], "latest")
+                self.assertTrue(st_map["gluetun"]["is_overridden"])
+                self.assertTrue(st_map["gluetun"]["can_rollback"])
 
                 # Rollback removes override and reverts to pinned baseline
                 with mock.patch.object(image_manager.subprocess, "run", return_value=types.SimpleNamespace(returncode=0, stdout="pulled", stderr="")), \
@@ -1274,6 +1277,7 @@ class TestPodMediaV1Core(unittest.TestCase):
                 self.assertEqual(summary["available_updates"], ["bazarr"])
                 self.assertTrue(imgs["bazarr"]["update_available"])
                 self.assertEqual(imgs["bazarr"]["verified_tag"], "1.6.4")
+                self.assertFalse(imgs["bazarr"]["can_rollback"])
                 self.assertFalse(imgs["radarr"]["update_available"])
                 self.assertFalse(imgs["sonarr"]["update_available"])
 
@@ -1297,6 +1301,10 @@ class TestPodMediaV1Core(unittest.TestCase):
                 self.assertEqual(up_res["status"], "ok")
                 self.assertEqual(image_manager.get_image_overrides().get("bazarr"), "1.6.4")
                 self.assertEqual(image_manager.get_previous_tags().get("bazarr"), "1.6.3")
+                with mock.patch.object(image_manager.urllib.request, "urlopen", side_effect=_mock_urlopen), \
+                     mock.patch.object(container_runtime, "list_container_states_and_images", return_value={}):
+                    after_up = image_manager.get_all_image_status(force=True)
+                self.assertTrue(after_up["bazarr"]["can_rollback"])
 
                 with mock.patch.object(image_manager.subprocess, "run", return_value=types.SimpleNamespace(returncode=0, stdout="ok", stderr="")), \
                      mock.patch.object(container_runtime, "list_running_containers", return_value={"media_center_bazarr"}), \
@@ -1311,6 +1319,9 @@ class TestPodMediaV1Core(unittest.TestCase):
                 self.assertEqual(rb_res["status"], "ok")
                 self.assertNotIn("bazarr", image_manager.get_image_overrides())
                 self.assertNotIn("bazarr", image_manager.get_previous_tags())
+                with mock.patch.object(container_runtime, "list_container_states_and_images", return_value={}):
+                    after_rb = image_manager.get_all_image_status(force=True)
+                self.assertFalse(after_rb["bazarr"]["can_rollback"])
             finally:
                 image_manager.clear_status_cache()
                 image_manager.clear_remote_cache()
@@ -1337,6 +1348,56 @@ class TestPodMediaV1Core(unittest.TestCase):
         self.assertFalse(app._is_feat("enable_downloads"))
         self.assertFalse(app._is_feat("enable_music"))
         self.assertFalse(app._multi_mode_enabled())
+
+    def test_tray_language_syncs_live_with_ui_feature(self):
+        import features
+        import tray
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            orig_cfg = features.CONFIG_FILE
+            features.CONFIG_FILE = os.path.join(tmpdir, "config.properties")
+            try:
+                saved = features.save_features({"ui_language": "en"})
+                self.assertEqual(saved["ui_language"], "en")
+                self.assertEqual(features.get_features()["ui_language"], "en")
+            finally:
+                features.CONFIG_FILE = orig_cfg
+
+        en_feats = {
+            "media_server": "plex",
+            "ui_language": "en",
+            "enable_downloads": False,
+            "enable_music": False,
+            "enabled_modes": ["video"],
+        }
+        with mock.patch.object(tray, "_detect_tray_lang", return_value="tr"), \
+             mock.patch.object(tray.features, "get_features", return_value=en_feats), \
+             mock.patch.object(tray.podman_manager, "is_plextraktsync_configured", return_value=False):
+            tray_app = tray.PodMediaTrayApp(3000)
+            self.assertEqual(tray_app.lang, "en")
+
+            menu = tray_app.build_menu()
+            tray_app.icon = mock.MagicMock()
+
+            texts_en = [getattr(item, "text", "") for item in menu.items]
+            self.assertIn("Open PodMedia (:3000)", texts_en)
+            self.assertIn("Video & Cinema", texts_en)
+            self.assertIn("Quit PodMedia", texts_en)
+
+            tray_app.apply_features({"media_server": "plex", "ui_language": "tr", "enabled_modes": ["video"]})
+            self.assertEqual(tray_app.lang, "tr")
+            tray_app.icon.update_menu.assert_called()
+
+            texts_tr = [getattr(item, "text", "") for item in menu.items]
+            self.assertIn("PodMedia Panelini Aç (:3000)", texts_tr)
+            self.assertIn("Film & Dizi (Sinema)", texts_tr)
+            self.assertIn("PodMedia'yı Kapat", texts_tr)
+
+            tray_app.apply_features({"media_server": "plex", "ui_language": "en", "enabled_modes": ["video"]})
+            self.assertEqual(tray_app.lang, "en")
+            texts_en_again = [getattr(item, "text", "") for item in menu.items]
+            self.assertIn("Video & Cinema", texts_en_again)
+            self.assertIn("Quit PodMedia", texts_en_again)
 
     def test_brand_logo_assets_present(self):
         assets = [

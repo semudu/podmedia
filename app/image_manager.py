@@ -378,13 +378,9 @@ def get_all_image_status(force=False, check_remote=False):
         _, running_tag = _split_image_tag(running_image)
 
         cfg_overridden = (svc in overrides and active_tag != pinned_tag)
-        diverged = bool(running_tag and running_tag != pinned_tag)
+        has_previous = bool(prev_tag and prev_tag != active_tag)
         update_available = bool(remote_tag and remote_tag != active_tag)
-        can_rollback = bool(
-            (prev_tag and prev_tag != active_tag)
-            or cfg_overridden
-            or diverged
-        )
+        can_rollback = bool(has_previous or cfg_overridden)
 
         out[svc] = {
             "service": svc,
@@ -400,7 +396,7 @@ def get_all_image_status(force=False, check_remote=False):
             "running_image": running_image,
             "running_tag": running_tag or active_tag,
             "is_running": bool(cinfo.get("running", False)),
-            "is_overridden": (cfg_overridden or diverged),
+            "is_overridden": cfg_overridden,
             "update_available": update_available,
             "can_rollback": can_rollback,
         }
