@@ -400,23 +400,43 @@ class AppHandler(BaseHTTPRequestHandler):
                 self.send_response(404)
                 self.end_headers()
 
-        elif path in ('/favicon.svg', '/favicon.ico', '/apple-touch-icon.png'):
+        elif path in (
+            '/favicon.svg',
+            '/favicon.ico',
+            '/manifest.webmanifest',
+            '/site.webmanifest',
+            '/apple-touch-icon.png',
+            '/apple-touch-icon-precomposed.png',
+            '/apple-touch-icon-180x180.png',
+            '/apple-touch-icon-180x180-precomposed.png',
+            '/apple-touch-icon-167x167.png',
+            '/apple-touch-icon-152x152.png',
+            '/apple-touch-icon-120x120.png',
+        ):
             base_dir = os.path.dirname(__file__)
             asset_map = {
                 '/favicon.svg': ('favicon.svg', 'image/svg+xml'),
-                '/apple-touch-icon.png': ('apple-touch-icon.png', 'image/png'),
                 '/favicon.ico': ('favicon.ico', 'image/x-icon'),
+                '/manifest.webmanifest': ('manifest.webmanifest', 'application/manifest+json; charset=utf-8'),
+                '/site.webmanifest': ('manifest.webmanifest', 'application/manifest+json; charset=utf-8'),
+                '/apple-touch-icon.png': ('apple-touch-icon.png', 'image/png'),
+                '/apple-touch-icon-precomposed.png': ('apple-touch-icon.png', 'image/png'),
+                '/apple-touch-icon-180x180.png': ('apple-touch-icon.png', 'image/png'),
+                '/apple-touch-icon-180x180-precomposed.png': ('apple-touch-icon.png', 'image/png'),
+                '/apple-touch-icon-167x167.png': ('apple-touch-icon.png', 'image/png'),
+                '/apple-touch-icon-152x152.png': ('apple-touch-icon.png', 'image/png'),
+                '/apple-touch-icon-120x120.png': ('apple-touch-icon.png', 'image/png'),
             }
             fname, ctype = asset_map[path]
             fpath = os.path.join(base_dir, fname)
-            if not os.path.exists(fpath):
+            if not os.path.exists(fpath) and path not in ('/manifest.webmanifest', '/site.webmanifest'):
                 fpath = os.path.join(base_dir, 'favicon.svg')
                 ctype = 'image/svg+xml'
             if os.path.exists(fpath):
                 try:
                     self.send_response(200)
                     self.send_header('Content-Type', ctype)
-                    self.send_header('Cache-Control', 'public, max-age=86400')
+                    self.send_header('Cache-Control', 'public, max-age=3600, must-revalidate')
                     self.end_headers()
                     with open(fpath, 'rb') as f:
                         self.wfile.write(f.read())

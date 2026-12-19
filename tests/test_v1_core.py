@@ -1343,12 +1343,15 @@ class TestPodMediaV1Core(unittest.TestCase):
             os.path.join("app", "web", "logo-mark-light.png"),
             os.path.join("app", "web", "logo-mark-dark.png"),
             os.path.join("app", "web", "logo-icon.png"),
+            os.path.join("app", "web", "app-icon-512.png"),
             os.path.join("app", "apple-touch-icon.png"),
+            os.path.join("app", "manifest.webmanifest"),
             os.path.join("app", "favicon.ico"),
             os.path.join("app", "favicon.svg"),
             os.path.join("docs", "assets", "logo-icon.png"),
             os.path.join("docs", "assets", "logo-mark-light.png"),
             os.path.join("docs", "assets", "logo-mark-dark.png"),
+            os.path.join("docs", "assets", "apple-touch-icon.png"),
             os.path.join("docs", "assets", "podmedia-logo.png"),
             os.path.join("docs", "assets", "og-card.png"),
         ]
@@ -1356,6 +1359,22 @@ class TestPodMediaV1Core(unittest.TestCase):
             fpath = os.path.join(PROJECT_ROOT, rel)
             self.assertTrue(os.path.isfile(fpath), f"Missing brand asset: {rel}")
             self.assertGreater(os.path.getsize(fpath), 0, f"Empty brand asset: {rel}")
+
+        try:
+            from PIL import Image
+        except ImportError:
+            Image = None
+        if Image is not None:
+            for rel, expected_size in [
+                (os.path.join("app", "apple-touch-icon.png"), (180, 180)),
+                (os.path.join("app", "web", "app-icon-512.png"), (512, 512)),
+            ]:
+                with Image.open(os.path.join(PROJECT_ROOT, rel)) as im:
+                    self.assertEqual(im.size, expected_size, f"{rel} unexpected dimensions")
+                    self.assertEqual(im.mode, "RGB", f"{rel} must be opaque RGB (no alpha/rounding)")
+                    w, h = im.size
+                    for corner in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)):
+                        self.assertEqual(im.getpixel(corner), (0, 0, 0), f"{rel} corner {corner} not pure black")
 
     def test_agent_seo_and_compliance_assets_present(self):
         required = [
@@ -1368,6 +1387,8 @@ class TestPodMediaV1Core(unittest.TestCase):
             "README.tr.md",
             os.path.join("skills", "podmedia", "SKILL.md"),
             os.path.join("docs", "index.html"),
+            os.path.join("docs", "USAGE.md"),
+            os.path.join("docs", "USAGE.tr.md"),
             os.path.join("docs", "llms.txt"),
             os.path.join("docs", "robots.txt"),
             os.path.join("docs", "sitemap.xml"),

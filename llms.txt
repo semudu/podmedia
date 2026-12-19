@@ -28,6 +28,8 @@
 
 ## Documentation Links
 - [README](https://github.com/semudu/podmedia/blob/main/README.md)
+- [User Guide (USAGE.md)](https://github.com/semudu/podmedia/blob/main/docs/USAGE.md)
+- [Turkish User Guide (USAGE.tr.md)](https://github.com/semudu/podmedia/blob/main/docs/USAGE.tr.md)
 - [AI Agent Guide (AGENTS.md)](https://github.com/semudu/podmedia/blob/main/AGENTS.md)
 - [Agent Skill (SKILL.md)](https://github.com/semudu/podmedia/blob/main/skills/podmedia/SKILL.md)
 - [Smart Home & REST API Guide](https://github.com/semudu/podmedia/blob/main/docs/SMART_HOME.md)

@@ -6,7 +6,7 @@
 
 **PodMedia**, **Windows, macOS ve Linux** için geliştirilmiş, tamamen yerel çalışan (zero-telemetry), **Podman veya Docker** tabanlı, ferah açık & sinema koyu temalı, açık kaynak **Kişisel Medya Merkezi Orkestratörü**dür.
 
-[English](README.md) · [Türkçe](README.tr.md) · [AI Ajan Rehberi](AGENTS.md) · [Proje Sayfası](https://semudu.github.io/podmedia/)
+[English](README.md) · [Türkçe](README.tr.md) · [Kullanım Kılavuzu](docs/USAGE.tr.md) · [AI Ajan Rehberi](AGENTS.md) · [Proje Sayfası](https://semudu.github.io/podmedia/)
 
 ---
 
@@ -53,6 +53,7 @@ python setup.py --non-interactive --server jellyfin --modules bazarr --subtitles
 ---
 
 ## 📖 Gizlilik, Güvenlik ve Lisans
+- [Kullanım Kılavuzu (Mobil Ana Ekran Uygulaması, Disk Uyku & Güncellemeler)](docs/USAGE.tr.md)
 - [Gizlilik Politikası (Sıfır Telemetri — PRIVACY.md)](PRIVACY.md)
 - [Güvenlik Rehberi (SECURITY.md)](SECURITY.md)
 - [Üçüncü Parti Lisans & Marka Bildirimi (THIRD_PARTY_NOTICES.md)](THIRD_PARTY_NOTICES.md)

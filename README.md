@@ -6,7 +6,7 @@
 
 **PodMedia** is an open-source, 100% local-first **Personal Media Center Orchestrator** for **Windows, macOS, and Linux** — powered by **Podman or Docker**, **Python**, and a crisp 2-tab Web UI (**Home** & **Admin**) with Light-first & Cinema Dark themes, a 5-step Web Onboarding Wizard, and full TR/EN localization.
 
-[English](README.md) · [Türkçe](README.tr.md) · [AI Agents Guide](AGENTS.md) · [llms.txt](llms.txt) · [Project Site](https://semudu.github.io/podmedia/)
+[English](README.md) · [Türkçe](README.tr.md) · [User Guide](docs/USAGE.md) · [AI Agents Guide](AGENTS.md) · [llms.txt](llms.txt) · [Project Site](https://semudu.github.io/podmedia/)
 
 ---
 
@@ -85,6 +85,7 @@ See [AGENTS.md](AGENTS.md) and [skills/podmedia/SKILL.md](skills/podmedia/SKILL.
 ---
 
 ## 📖 Privacy, Security, Legal & Documentation
+- **User Guide (Daily Use, iOS/Android App Shortcut, Updates & Troubleshooting)**: [English (USAGE.md)](docs/USAGE.md) · [Türkçe (USAGE.tr.md)](docs/USAGE.tr.md)
 - **Local-First & Zero Telemetry**: [Privacy Policy (PRIVACY.md)](PRIVACY.md)
 - **LAN / Tailscale Security Practices**: [Security Policy (SECURITY.md)](SECURITY.md)
 - **Upstream Licenses & Trademark Notice**: [Third-Party Notices (THIRD_PARTY_NOTICES.md)](THIRD_PARTY_NOTICES.md)

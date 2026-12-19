@@ -38,6 +38,7 @@ try {
         --add-data "app\favicon.svg;app" `
         --add-data "app\favicon.ico;app" `
         --add-data "app\apple-touch-icon.png;app" `
+        --add-data "app\manifest.webmanifest;app" `
         --add-data "app\web;app\web" `
         --add-data "build\staging_services;services" `
         --add-data "config.properties.example;." `
