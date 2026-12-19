@@ -392,7 +392,6 @@ def get_settings():
     return {
         "server_port": cfg.getint("server", "port", fallback=3000),
         "watchlist_sync_minutes": cfg.getint("automation", "watchlist_sync_minutes", fallback=5),
-        "auto_update_enabled": cfg.getboolean("automation", "auto_update_enabled", fallback=True),
         "watched_media_action": cfg.get("automation", "watched_media_action", fallback="keep"),
         "disk_wake_policy": cfg.get("automation", "disk_wake_policy", fallback="media_only"),
         "idle_exit": feats["idle_exit"],
@@ -456,7 +455,6 @@ def save_settings(payload):
 
     port = max(1024, min(65535, int(payload.get("server_port", old_port))))
     sync_min = max(1, min(180, int(payload.get("watchlist_sync_minutes", 5))))
-    auto_update = bool(payload.get("auto_update_enabled", True))
     watched_action = str(payload.get("watched_media_action", "keep")).strip()
     if watched_action not in ("keep", "delete_after_rating", "delete_after_24h", "delete_immediate"):
         watched_action = "keep"
@@ -479,7 +477,6 @@ def save_settings(payload):
     if not cfg.has_option("podman", "network"):
         cfg.set("podman", "network", "media_center_net")
     cfg.set("automation", "watchlist_sync_minutes", str(sync_min))
-    cfg.set("automation", "auto_update_enabled", "true" if auto_update else "false")
     cfg.set("automation", "watched_media_action", watched_action)
     cfg.set("automation", "disk_wake_policy", disk_wake)
     cfg.set("automation", "music_start_slskd", "true" if music_start_slskd else "false")
@@ -665,7 +662,6 @@ def reset_to_defaults():
     defaults = {
         "server_port": 3000,
         "watchlist_sync_minutes": 5,
-        "auto_update_enabled": True,
         "watched_media_action": "keep",
         "disk_wake_policy": "media_only",
         "music_start_slskd": True,

@@ -2,9 +2,13 @@ import os
 import re
 import json
 import time
+import shutil
+import socket
 import sqlite3
 import secrets
+import platform
 import threading
+import subprocess
 import configparser
 import urllib.request
 import urllib.parse
@@ -745,7 +749,11 @@ DEFAULT_FREE_BAZARR_PROVIDERS = [
     "subf2m",
     "subtitlecat",
     "subvault",
+    "tvsubtitles",
+    "animetosho",
 ]
+
+DESIRED_SUBZERO_MODS = ("common", "remove_tags", "OCR_fixes", "remove_HI")
 
 
 def _read_bazarr_creds():
@@ -1038,6 +1046,105 @@ def _ensure_bazarr_plex_webhook(bazarr_key, hdrs, current_hostname="", base_url=
         return changed
 
 
+def _sync_bazarr_quality_and_subsync(settings, form_pairs, changes):
+    """Configures optimal Bazarr subtitle scoring, UTF-8/embedded handling, Subzero cleanup, and ffsubsync."""
+    gen = settings.get("general") or {}
+    subsync = settings.get("subsync") or {}
+    checker = subsync.get("checker") or {}
+
+    desired_general = (
+        ("minimum_score", 70, int),
+        ("minimum_score_movie", 60, int),
+        ("upgrade_subs", True, bool),
+        ("days_to_upgrade_subs", 14, int),
+        ("upgrade_frequency", 12, int),
+        ("upgrade_manual", True, bool),
+        ("adaptive_searching", True, bool),
+        ("wanted_search_frequency", 6, int),
+        ("wanted_search_frequency_movie", 6, int),
+        ("utf8_encode", True, bool),
+        ("use_embedded_subs", True, bool),
+        ("embedded_subs_show_desired", True, bool),
+        ("parse_embedded_audio_track", True, bool),
+        ("ignore_pgs_subs", True, bool),
+        ("ignore_vobsub_subs", True, bool),
+    )
+
+    desired_subsync = (
+        ("use_subsync", True, bool),
+        ("engine", "ffsubsync", str),
+        ("no_fix_framerate", False, bool),
+        ("gss", True, bool),
+        ("max_offset_seconds", 120, int),
+        ("quality_max_offset_seconds", 120, int),
+        ("quality_max_framerate_deviation", 0.1, float),
+        ("force_audio", False, bool),
+        ("use_original_language", True, bool),
+        ("auto_use_original_language", True, bool),
+        ("use_subsync_threshold", True, bool),
+        ("subsync_threshold", 96, int),
+        ("use_subsync_movie_threshold", True, bool),
+        ("subsync_movie_threshold", 90, int),
+        ("concurrent_syncs", 1, int),
+    )
+
+    def _matches(cur, exp, typ):
+        if cur is None:
+            return False
+        if typ is bool:
+            return cur is exp
+        if typ is int:
+            if isinstance(cur, bool):
+                return False
+            try:
+                return int(cur) == exp
+            except (TypeError, ValueError):
+                return False
+        if typ is float:
+            try:
+                return abs(float(cur) - exp) < 1e-6
+            except (TypeError, ValueError):
+                return False
+        return str(cur) == exp
+
+    def _fmt(val, typ):
+        if typ is bool:
+            return "true" if val else "false"
+        return str(val)
+
+    dirty = False
+    for k, exp, typ in desired_general:
+        if not _matches(gen.get(k), exp, typ):
+            form_pairs.append((f"settings-general-{k}", _fmt(exp, typ)))
+            dirty = True
+
+    raw_mods = gen.get("subzero_mods")
+    if isinstance(raw_mods, str):
+        cur_mods = [m.strip() for m in raw_mods.split(",") if m.strip()]
+    else:
+        cur_mods = [m.strip() for x in (raw_mods or []) for m in str(x).split(",") if m.strip()]
+    for mod in DESIRED_SUBZERO_MODS:
+        if mod not in cur_mods:
+            form_pairs.append((f"subzero-{mod}", "true"))
+            dirty = True
+
+    for k, exp, typ in desired_subsync:
+        if not _matches(subsync.get(k), exp, typ):
+            form_pairs.append((f"settings-subsync-{k}", _fmt(exp, typ)))
+            dirty = True
+
+    existing_bl = _as_str_list(checker.get("blacklisted_providers"))
+    if "embeddedsubtitles" not in existing_bl:
+        desired_bl = list(existing_bl) + ["embeddedsubtitles"]
+        for p in desired_bl:
+            form_pairs.append(("settings-subsync-checker-blacklisted_providers", p))
+        dirty = True
+
+    if dirty:
+        changes.append("bazarr:quality_subsync")
+    return dirty
+
+
 def _sync_bazarr_media_server(settings, bazarr_key, hdrs, form_pairs, changes, force_sync=False):
     """Aligns Bazarr's built-in Plex or Jellyfin integration with PodMedia's active media_server."""
     media_server = features.get_features().get("media_server", "jellyfin")
@@ -1268,7 +1375,11 @@ def _bootstrap_bazarr(wait_seconds=35, force_sync=False):
         # 2. Ensure free zero-auth subtitle providers + optional OpenSubtitles.com / SubDL are enabled
         existing_providers = [str(p).strip() for p in (gen.get("enabled_providers") or []) if str(p).strip()]
         b_creds = _read_bazarr_creds()
-        desired_providers = list(existing_providers) if existing_providers else list(DEFAULT_FREE_BAZARR_PROVIDERS)
+        desired_providers = list(existing_providers)
+        if not desired_providers or force_sync:
+            for prov in DEFAULT_FREE_BAZARR_PROVIDERS:
+                if prov not in desired_providers:
+                    desired_providers.append(prov)
 
         if b_creds["opensubtitles_user"] and b_creds["opensubtitles_pass"]:
             if "opensubtitlescom" not in desired_providers:
@@ -1355,12 +1466,14 @@ def _bootstrap_bazarr(wait_seconds=35, force_sync=False):
                     ("settings-general-movie_default_enabled", "true"),
                     ("settings-general-serie_default_profile", str(profile_id)),
                     ("settings-general-movie_default_profile", str(profile_id)),
-                    ("settings-general-utf8_encode", "true"),
                 ])
                 need_update = True
                 changes.append("bazarr:lang_profile")
         except Exception:
             pass
+
+        if _sync_bazarr_quality_and_subsync(settings, form_pairs, changes):
+            need_update = True
 
         if _sync_bazarr_media_server(settings, bazarr_key, hdrs, form_pairs, changes, force_sync=force_sync):
             need_update = True
@@ -1405,6 +1518,355 @@ def _bootstrap_bazarr(wait_seconds=35, force_sync=False):
     except Exception as e:
         print(f"⚠️ [Bootstrapper] Bazarr auto-config skipped: {e}")
         return {"online": False, "changes": []}
+
+
+def initialize_workspace(project_root=None):
+    """Idempotently creates required directories, copies missing *.example templates, and rotates default API keys.
+    Safe to run at every startup or standalone launch; never overwrites user-customized files."""
+    root = os.path.abspath(project_root or PROJECT_ROOT)
+    dirs = [
+        "scripts",
+        "run",
+        os.path.join("media", "movies"),
+        os.path.join("media", "series"),
+        os.path.join("media", "music"),
+        os.path.join("media_external_stub", "movies"),
+        os.path.join("media_external_stub", "series"),
+        os.path.join("downloads", "movies"),
+        os.path.join("downloads", "series"),
+        os.path.join("downloads", "music", "incomplete"),
+        os.path.join("downloads", "music", "complete"),
+        os.path.join("services", "jellyfin", "config"),
+        os.path.join("services", "plex", "config"),
+        os.path.join("services", "tools", "bazarr", "config"),
+        os.path.join("services", "tools", "jellyseerr", "config"),
+        os.path.join("services", "tools", "vpn", "config"),
+        os.path.join("services", "tools", "slskd", "config"),
+        os.path.join("services", "tools", "qbittorrent", "config", "qBittorrent"),
+        os.path.join("services", "tools", "sonarr", "config"),
+        os.path.join("services", "tools", "radarr", "config"),
+        os.path.join("services", "tools", "prowlarr", "config"),
+        os.path.join("services", "tools", "aurral", "config"),
+        os.path.join("services", "tools", "plextraktsync", "config"),
+    ]
+    for rel in dirs:
+        try:
+            os.makedirs(os.path.join(root, rel), exist_ok=True)
+        except Exception:
+            pass
+
+    templates = [
+        ("config.properties.example", "config.properties"),
+        (os.path.join("services", "plex", ".env.example"), os.path.join("services", "plex", ".env")),
+        (os.path.join("services", "jellyfin", ".env.example"), os.path.join("services", "jellyfin", ".env")),
+        (os.path.join("services", "tools", "vpn", ".env.example"), os.path.join("services", "tools", "vpn", ".env")),
+        (os.path.join("services", "tools", "slskd", "slskd.yml.example"), os.path.join("services", "tools", "slskd", "config", "slskd.yml")),
+        (os.path.join("services", "tools", "qbittorrent", "qBittorrent.conf.example"), os.path.join("services", "tools", "qbittorrent", "config", "qBittorrent", "qBittorrent.conf")),
+        (os.path.join("services", "tools", "sonarr", "config.xml.example"), os.path.join("services", "tools", "sonarr", "config", "config.xml")),
+        (os.path.join("services", "tools", "radarr", "config.xml.example"), os.path.join("services", "tools", "radarr", "config", "config.xml")),
+        (os.path.join("services", "tools", "prowlarr", "config.xml.example"), os.path.join("services", "tools", "prowlarr", "config", "config.xml")),
+        (os.path.join("services", "tools", "plextraktsync", "config.yml.example"), os.path.join("services", "tools", "plextraktsync", "config", "config.yml")),
+    ]
+    copied = []
+    for src_rel, dst_rel in templates:
+        src = os.path.join(root, src_rel)
+        dst = os.path.join(root, dst_rel)
+        if not os.path.exists(dst) and os.path.exists(src):
+            try:
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copyfile(src, dst)
+                copied.append(dst_rel.replace("\\", "/"))
+            except Exception:
+                pass
+
+    orig_root = PROJECT_ROOT
+    keys_gen = []
+    try:
+        if root != orig_root:
+            globals()["PROJECT_ROOT"] = root
+        keys_gen = ensure_random_api_keys()
+    finally:
+        globals()["PROJECT_ROOT"] = orig_root
+    return {"copied": copied, "keys_generated": keys_gen}
+
+
+def _write_key_value_env(path, updates):
+    """Safely updates or appends KEY=VAL lines in an .env file without removing comments or unrelated keys."""
+    if not updates:
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    lines = []
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                lines = f.read().splitlines()
+        except Exception:
+            lines = []
+    written = set()
+    new_lines = []
+    for line in lines:
+        s = line.strip()
+        if s and not s.startswith("#") and "=" in s:
+            k = s.split("=", 1)[0].strip()
+            if k in updates:
+                new_lines.append(f"{k}={updates[k]}")
+                written.add(k)
+                continue
+        new_lines.append(line)
+    for k, v in updates.items():
+        if k not in written:
+            new_lines.append(f"{k}={v}")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(new_lines) + "\n")
+
+
+def apply_onboarding_config(payload):
+    """Single source of truth for Web Onboarding Wizard and Headless CLI setup.
+    Applies media server, modules, storage paths, timezone, Plex Claim, VPN, Bazarr, and Slskd settings."""
+    payload = dict(payload or {})
+    initialize_workspace(PROJECT_ROOT)
+
+    feat_updates = {"onboarding_completed": True}
+    for fk in (
+        "media_server", "enable_downloads", "enable_music", "enable_bazarr",
+        "enable_vpn", "enable_jellyseerr", "idle_exit", "subtitle_languages",
+        "tailscale_enabled", "runtime",
+    ):
+        if fk in payload and payload[fk] is not None:
+            feat_updates[fk] = payload[fk]
+    updated = features.save_features(feat_updates)
+
+    # Update [paths], [automation], and optional [bazarr] keys in config.properties
+    cfg = configparser.ConfigParser()
+    if os.path.exists(CONFIG_FILE):
+        cfg.read(CONFIG_FILE, encoding="utf-8")
+    for sec in ("paths", "automation", "bazarr"):
+        if not cfg.has_section(sec):
+            cfg.add_section(sec)
+
+    media_dir_val = str(payload.get("media_dir", "") or "").strip()
+    downloads_dir_val = str(payload.get("downloads_dir", "") or "").strip()
+    if media_dir_val:
+        cfg.set("paths", "media_dir", media_dir_val)
+    if downloads_dir_val:
+        cfg.set("paths", "downloads_dir", downloads_dir_val)
+
+    disk_policy = str(payload.get("disk_wake_policy", "") or "").strip().lower()
+    if disk_policy in ("media_only", "always", "manual"):
+        cfg.set("automation", "disk_wake_policy", disk_policy)
+
+    lb_tok = str(payload.get("listenbrainz_token", "") or "").strip()
+    if lb_tok:
+        cfg.set("automation", "listenbrainz_token", lb_tok)
+
+    if updated.get("enable_bazarr"):
+        os_user = str(payload.get("bazarr_opensubtitles_user", "") or "").strip()
+        os_pass = str(payload.get("bazarr_opensubtitles_pass", "") or "").strip()
+        subdl_k = str(payload.get("bazarr_subdl_key", "") or "").strip()
+        if os_user:
+            cfg.set("bazarr", "opensubtitles_user", os_user)
+        if os_pass:
+            cfg.set("bazarr", "opensubtitles_pass", os_pass)
+        if subdl_k:
+            cfg.set("bazarr", "subdl_api_key", subdl_k)
+
+    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+        cfg.write(f)
+
+    # Ensure custom media/download subfolders exist if configured
+    try:
+        eff_media = media_dir_val or cfg.get("paths", "media_dir", fallback="./media")
+        eff_dl = downloads_dir_val or cfg.get("paths", "downloads_dir", fallback="./downloads")
+        abs_media = os.path.abspath(os.path.join(PROJECT_ROOT, eff_media)) if not os.path.isabs(eff_media) else eff_media
+        abs_dl = os.path.abspath(os.path.join(PROJECT_ROOT, eff_dl)) if not os.path.isabs(eff_dl) else eff_dl
+        for sub in ("movies", "series", "music"):
+            os.makedirs(os.path.join(abs_media, sub), exist_ok=True)
+        for sub in ("movies", "series", os.path.join("music", "incomplete"), os.path.join("music", "complete")):
+            os.makedirs(os.path.join(abs_dl, sub), exist_ok=True)
+    except Exception:
+        pass
+
+    # Timezone & Plex Claim in compose .env files
+    tz = str(payload.get("timezone", "") or "").strip().replace("\r", "").replace("\n", "")
+    plex_env_path = os.path.join(PROJECT_ROOT, "services", "plex", ".env")
+    jf_env_path = os.path.join(PROJECT_ROOT, "services", "jellyfin", ".env")
+    vpn_env_path = os.path.join(PROJECT_ROOT, "services", "tools", "vpn", ".env")
+
+    if tz:
+        for ep in (plex_env_path, jf_env_path, vpn_env_path):
+            _write_key_value_env(ep, {"TZ": tz})
+
+    if updated.get("media_server") == "jellyfin":
+        jf_updates = {}
+        jf_user = str(payload.get("jellyfin_username", "") or "").strip()
+        jf_pass = str(payload.get("jellyfin_password", "") or "").strip()
+        if jf_user:
+            jf_updates["username"] = jf_user
+        elif not cfg.get("jellyfin", "username", fallback="").strip():
+            jf_updates["username"] = "admin"
+        if jf_pass:
+            jf_updates["password"] = jf_pass
+        elif not cfg.get("jellyfin", "password", fallback="").strip():
+            jf_updates["password"] = "podmedia"
+        for jk in ("ui_culture", "country"):
+            if payload.get(f"jellyfin_{jk}"):
+                jf_updates[jk] = str(payload[f"jellyfin_{jk}"]).strip()
+        if jf_updates:
+            _save_jellyfin_config(jf_updates)
+    elif updated.get("media_server") == "plex":
+        claim = str(payload.get("plex_claim", "") or "").strip().replace("\r", "").replace("\n", "")
+        if claim.startswith("claim-"):
+            _write_key_value_env(plex_env_path, {"PLEX_CLAIM": claim})
+
+    # Optional Gluetun VPN credentials
+    if updated.get("enable_vpn"):
+        vpn_map = {
+            "VPN_SERVICE_PROVIDER": str(payload.get("vpn_provider", "") or "").strip().lower(),
+            "VPN_TYPE": str(payload.get("vpn_type", "") or "").strip().lower(),
+            "WIREGUARD_PRIVATE_KEY": str(payload.get("wg_private_key", "") or "").strip(),
+            "WIREGUARD_ADDRESSES": str(payload.get("wg_addresses", "") or "").strip(),
+            "SERVER_COUNTRIES": str(payload.get("vpn_countries", "") or "").strip(),
+            "OPENVPN_USER": str(payload.get("openvpn_user", "") or "").strip(),
+            "OPENVPN_PASSWORD": str(payload.get("openvpn_password", "") or "").strip(),
+        }
+        vpn_updates = {k: v for k, v in vpn_map.items() if v}
+        if vpn_updates:
+            _write_key_value_env(vpn_env_path, vpn_updates)
+
+    # Optional Slskd (Soulseek) credentials
+    if updated.get("enable_music"):
+        slsk_user = str(payload.get("slskd_username", "") or "").strip().replace('"', "").replace("\r", "").replace("\n", "")
+        slsk_pass = str(payload.get("slskd_password", "") or "").strip().replace('"', "").replace("\r", "").replace("\n", "")
+        slskd_yml = os.path.join(PROJECT_ROOT, "services", "tools", "slskd", "config", "slskd.yml")
+        if (slsk_user or slsk_pass) and os.path.exists(slskd_yml):
+            try:
+                with open(slskd_yml, "r", encoding="utf-8") as f:
+                    yml_txt = f.read()
+                if slsk_user:
+                    yml_txt = re.sub(r'(^\s*username:\s*)[^\r\n]+', rf'\g<1>"{slsk_user}"', yml_txt, count=1, flags=re.MULTILINE)
+                if slsk_pass:
+                    yml_txt = re.sub(r'(^\s*password:\s*)[^\r\n]+', rf'\g<1>"{slsk_pass}"', yml_txt, count=1, flags=re.MULTILINE)
+                with open(slskd_yml, "w", encoding="utf-8") as f:
+                    f.write(yml_txt)
+            except Exception:
+                pass
+
+    # Optional external archive disk registration
+    ext_letter = str(payload.get("external_disk_letter", "") or "").strip()
+    disk_res = None
+    if ext_letter:
+        try:
+            from disk_manager import DiskManager
+            dm = DiskManager(PROJECT_ROOT)
+            disk_res = dm.set_target_disk(ext_letter)
+        except Exception as de:
+            disk_res = {"status": "error", "message": str(de)}
+
+    ensure_random_api_keys()
+    net_res = {}
+    try:
+        import network_watchdog
+        net_res = network_watchdog.sync_network_configuration()
+    except Exception:
+        pass
+
+    return {"status": "ok", "features": updated, "network": net_res, "disk": disk_res}
+
+
+def run_doctor():
+    """Returns non-secret environment, container runtime, disk, network, port, and readiness diagnostics."""
+    import container_runtime
+    import network_watchdog
+    from disk_manager import DiskManager
+
+    rt = container_runtime.get_runtime_info(force=True)
+    rt["machine_running"] = container_runtime.is_machine_running()
+    feats = features.get_features()
+    net = network_watchdog.get_network_summary()
+
+    try:
+        usage = shutil.disk_usage(PROJECT_ROOT)
+        free_gb = round(usage.free / (1024 ** 3), 1)
+    except Exception:
+        free_gb = 0.0
+
+    dm = DiskManager(PROJECT_ROOT)
+    try:
+        drives = dm.list_available_drives()
+        active_disk = dm.get_active_disk()
+    except Exception:
+        drives = []
+        active_disk = None
+
+    try:
+        running_names = container_runtime.list_running_containers("media_center_")
+    except Exception:
+        running_names = []
+
+    server_port = 3000
+    if os.path.exists(CONFIG_FILE):
+        try:
+            cp = configparser.ConfigParser()
+            cp.read(CONFIG_FILE, encoding="utf-8")
+            server_port = cp.getint("server", "port", fallback=3000)
+        except Exception:
+            pass
+
+    player_port = int((feats.get("player") or {}).get("port") or 8096)
+    port_checks = {}
+    for p in sorted({server_port, player_port, 6767}):
+        try:
+            with socket.create_connection(("127.0.0.1", p), timeout=0.25):
+                port_checks[str(p)] = True
+        except Exception:
+            port_checks[str(p)] = False
+
+    win_portproxy_missing = []
+    if os.name == "nt" and rt.get("is_podman"):
+        try:
+            kw = {"creationflags": subprocess.CREATE_NO_WINDOW}
+            pp = subprocess.run(["netsh", "interface", "portproxy", "show", "v4tov4"], capture_output=True, text=True, timeout=4, **kw)
+            out = pp.stdout or ""
+            for check_p in (32400, 8096, 6767, 5055):
+                if f" {check_p} " not in out and f"\t{check_p}" not in out and not re.search(rf"\b{check_p}\b", out):
+                    win_portproxy_missing.append(check_p)
+        except Exception:
+            pass
+
+    return {
+        "os": {"system": platform.system(), "release": platform.release(), "machine": platform.machine()},
+        "python_version": platform.python_version(),
+        "workspace_ready": (
+            os.path.exists(CONFIG_FILE)
+            and os.path.exists(
+                os.path.join(
+                    PROJECT_ROOT,
+                    "services",
+                    "jellyfin",
+                    container_runtime.resolve_compose_file(os.path.join(PROJECT_ROOT, "services", "jellyfin")),
+                )
+            )
+            and os.path.exists(
+                os.path.join(
+                    PROJECT_ROOT,
+                    "services",
+                    "plex",
+                    container_runtime.resolve_compose_file(os.path.join(PROJECT_ROOT, "services", "plex")),
+                )
+            )
+        ),
+        "runtime": rt,
+        "features": feats,
+        "network": net,
+        "disk": {
+            "free_gb": free_gb,
+            "active_external_disk": active_disk,
+            "available_drives_count": len(drives),
+        },
+        "containers_running": sorted(running_names),
+        "ports_open": port_checks,
+        "windows_portproxy_missing": win_portproxy_missing,
+    }
 
 
 def run_auto_bootstrap(async_mode=False, targets=None, wait_seconds=None):

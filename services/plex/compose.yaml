@@ -1,24 +1,25 @@
-version: "3.8"
+# PodMedia Compose Specification (Podman & Docker compatible; requires external network: media_center_net)
 
 networks:
   media_center_net:
     name: media_center_net
-    driver: bridge
+    external: true
 
 services:
   plex:
     container_name: media_center_plex
     hostname: ${PLEX_HOSTNAME:-podmedia}
-    image: lscr.io/linuxserver/plex:latest
+    image: ${PLEX_IMAGE:-lscr.io/linuxserver/plex:1.43.6}
     environment:
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
       - TZ=${TZ:-UTC}
       - VERSION=docker
       - ADVERTISE_IP=${PLEX_ADVERTISE_IP:-http://localhost:32400}
+      - PLEX_CLAIM=${PLEX_CLAIM:-}
     volumes:
-      - ./config:/config:Z
-      - ${MEDIA_DIR:-../../media}:/media:Z
+      - ./config:/config:z
+      - ${MEDIA_DIR:-../../media}:/media:z
       - type: bind
         source: ${EXTERNAL_MEDIA_DIR:-../../media_external_stub}
         target: /media_external

@@ -15,6 +15,55 @@ from providers import get_media_server_provider, PlexProvider, JellyfinProvider
 
 
 class TestPodMediaV1Core(unittest.TestCase):
+
+    @staticmethod
+    def _apply_bazarr_form(settings_dict, parsed):
+        """Simulates Bazarr save_settings() into an in-memory settings dictionary for unit tests."""
+        bool_keys = {
+            "use_radarr", "use_sonarr", "use_plex", "use_jellyfin", "ssl", "server_local",
+            "disable_auto_migration", "update_movie_library", "update_series_library",
+            "set_movie_added", "set_episode_added", "upgrade_subs", "upgrade_manual",
+            "adaptive_searching", "utf8_encode", "use_embedded_subs", "embedded_subs_show_desired",
+            "parse_embedded_audio_track", "ignore_pgs_subs", "ignore_vobsub_subs", "use_subsync",
+            "no_fix_framerate", "gss", "force_audio", "use_original_language",
+            "auto_use_original_language", "use_subsync_threshold", "use_subsync_movie_threshold",
+        }
+        int_keys = {
+            "port", "minimum_score", "minimum_score_movie", "days_to_upgrade_subs",
+            "upgrade_frequency", "wanted_search_frequency", "wanted_search_frequency_movie",
+            "max_offset_seconds", "quality_max_offset_seconds", "subsync_threshold",
+            "subsync_movie_threshold", "concurrent_syncs",
+        }
+        float_keys = {"quality_max_framerate_deviation"}
+        arr_keys = {
+            "enabled_providers", "allowed_hosts", "blacklisted_providers",
+            "movie_library", "movie_library_ids", "series_library", "series_library_ids",
+        }
+        for k, vals in parsed.items():
+            parts = k.split("-")
+            if parts[0] == "subzero" and len(parts) == 2:
+                gen = settings_dict.setdefault("general", {})
+                mods = list(gen.get("subzero_mods") or [])
+                if vals[0] == "true" and parts[1] not in mods:
+                    mods.append(parts[1])
+                gen["subzero_mods"] = mods
+                continue
+            if parts[0] != "settings" or len(parts) not in (3, 4):
+                continue
+            target = settings_dict.setdefault(parts[1], {})
+            if len(parts) == 4:
+                target = target.setdefault(parts[2], {})
+            fld = parts[-1]
+            if fld in arr_keys:
+                target[fld] = list(vals)
+            elif fld in bool_keys:
+                target[fld] = vals[0] == "true"
+            elif fld in int_keys:
+                target[fld] = int(vals[0])
+            elif fld in float_keys:
+                target[fld] = float(vals[0])
+            else:
+                target[fld] = vals[0]
     def test_runtime_detection_returns_valid_engine(self):
         info = container_runtime.get_runtime_info(force=True)
         self.assertIn(info["engine"], ("podman", "docker"))
@@ -56,12 +105,12 @@ class TestPodMediaV1Core(unittest.TestCase):
                 features.CONFIG_FILE = os.path.join(tmp, "config.properties")
                 feats = features.get_features()
                 self.assertEqual(feats["media_server"], "jellyfin")
-                self.assertTrue(feats["enable_downloads"])
+                self.assertFalse(feats["enable_downloads"])
                 self.assertFalse(feats["enable_music"])
                 self.assertFalse(feats["enable_bazarr"])
                 self.assertFalse(feats["idle_exit"])
                 self.assertFalse(feats["onboarding_completed"])
-                self.assertEqual(feats["enabled_modes"], ["video", "downloads"])
+                self.assertEqual(feats["enabled_modes"], ["video"])
             finally:
                 features.PROJECT_ROOT = orig_root
                 features.CONFIG_FILE = orig_cfg
@@ -322,7 +371,17 @@ class TestPodMediaV1Core(unittest.TestCase):
     def test_docker_compose_cmd_includes_compose_file(self):
         with mock.patch.object(container_runtime, "compose_str", return_value="docker compose"):
             cmd = container_runtime.compose_up_cmd(["radarr", "sonarr"])
-            self.assertEqual(cmd, 'docker compose -f "podman-compose.yml" up -d radarr sonarr')
+            self.assertEqual(cmd, 'docker compose -f "compose.yaml" up -d radarr sonarr')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            legacy_path = os.path.join(tmp, "podman-compose.yml")
+            with open(legacy_path, "w", encoding="utf-8") as fp:
+                fp.write("services: {}\n")
+            self.assertEqual(container_runtime.resolve_compose_file(tmp), "podman-compose.yml")
+            modern_path = os.path.join(tmp, "compose.yaml")
+            with open(modern_path, "w", encoding="utf-8") as fp:
+                fp.write("services: {}\n")
+            self.assertEqual(container_runtime.resolve_compose_file(tmp), "compose.yaml")
 
     def test_zero_touch_bazarr_bootstrap_providers_and_languages(self):
         orig_b_root = bootstrapper.PROJECT_ROOT
@@ -377,18 +436,10 @@ class TestPodMediaV1Core(unittest.TestCase):
                         baz_state["tasks"].append(full_url)
                         return _DummyResp()
                     if "/api/system/settings" in full_url and req.get_method() == "POST":
-                        import urllib.parse as up
+                        import json, urllib.parse as up
                         parsed = up.parse_qs(req.data.decode("utf-8"))
-                        baz_state["settings"]["general"]["use_radarr"] = parsed.get("settings-general-use_radarr", ["false"])[0] == "true"
-                        baz_state["settings"]["general"]["use_sonarr"] = parsed.get("settings-general-use_sonarr", ["false"])[0] == "true"
-                        baz_state["settings"]["radarr"]["apikey"] = parsed.get("settings-radarr-apikey", [""])[0]
-                        baz_state["settings"]["sonarr"]["apikey"] = parsed.get("settings-sonarr-apikey", [""])[0]
-                        if "settings-general-enabled_providers" in parsed:
-                            baz_state["settings"]["general"]["enabled_providers"] = parsed["settings-general-enabled_providers"]
-                        if "settings-general-allowed_hosts" in parsed:
-                            baz_state["settings"]["general"]["allowed_hosts"] = parsed["settings-general-allowed_hosts"]
+                        self._apply_bazarr_form(baz_state["settings"], parsed)
                         if "languages-profiles" in parsed:
-                            import json
                             baz_state["profiles"] = json.loads(parsed["languages-profiles"][0])
                     return _DummyResp()
 
@@ -404,13 +455,35 @@ class TestPodMediaV1Core(unittest.TestCase):
                 self.assertIn("bazarr:providers", res1["changes"])
                 self.assertIn("bazarr:allowed_hosts", res1["changes"])
                 self.assertIn("bazarr:lang_profile", res1["changes"])
+                self.assertIn("bazarr:quality_subsync", res1["changes"])
                 allowed = baz_state["settings"]["general"].get("allowed_hosts", [])
                 self.assertIn("127.0.0.1", allowed)
                 self.assertIn("media_center_bazarr", allowed)
+                self.assertIn("bazarr", allowed)
                 self.assertNotIn("*", allowed)
                 self.assertNotIn("*.local", allowed)
                 self.assertEqual(baz_state["settings"]["general"]["enabled_providers"], bootstrapper.DEFAULT_FREE_BAZARR_PROVIDERS)
                 self.assertEqual(baz_state["profiles"][0]["name"], "PodMedia (TR/EN)")
+                gen_s = baz_state["settings"]["general"]
+                sub_s = baz_state["settings"]["subsync"]
+                self.assertEqual(gen_s["minimum_score"], 70)
+                self.assertEqual(gen_s["minimum_score_movie"], 60)
+                self.assertEqual(gen_s["days_to_upgrade_subs"], 14)
+                self.assertTrue(gen_s["ignore_pgs_subs"])
+                self.assertTrue(gen_s["ignore_vobsub_subs"])
+                self.assertTrue(gen_s["parse_embedded_audio_track"])
+                for mod in ("common", "remove_tags", "OCR_fixes", "remove_HI"):
+                    self.assertIn(mod, gen_s["subzero_mods"])
+                self.assertTrue(sub_s["use_subsync"])
+                self.assertFalse(sub_s["no_fix_framerate"])
+                self.assertTrue(sub_s["gss"])
+                self.assertEqual(sub_s["max_offset_seconds"], 120)
+                self.assertEqual(sub_s["quality_max_offset_seconds"], 120)
+                self.assertTrue(sub_s["use_original_language"])
+                self.assertTrue(sub_s["auto_use_original_language"])
+                self.assertEqual(sub_s["subsync_threshold"], 96)
+                self.assertEqual(sub_s["subsync_movie_threshold"], 90)
+                self.assertIn("embeddedsubtitles", sub_s["checker"]["blacklisted_providers"])
                 self.assertEqual(len(baz_state["tasks"]), 3)
                 self.assertTrue(res2["online"])
                 self.assertEqual(res2["changes"], [])
@@ -542,25 +615,7 @@ class TestPodMediaV1Core(unittest.TestCase):
 
                 def _apply_form(parsed):
                     baz_state["form_posts"].append(parsed)
-                    bool_keys = {
-                        "use_plex", "use_jellyfin", "ssl", "server_local", "disable_auto_migration",
-                        "update_movie_library", "update_series_library", "set_movie_added", "set_episode_added",
-                    }
-                    arr_keys = {"movie_library", "movie_library_ids", "series_library", "series_library_ids"}
-                    for k, vals in parsed.items():
-                        parts = k.split("-")
-                        if parts[0] != "settings" or len(parts) != 3:
-                            continue
-                        sec, fld = parts[1], parts[2]
-                        baz_state["settings"].setdefault(sec, {})
-                        if fld in arr_keys:
-                            baz_state["settings"][sec][fld] = list(vals)
-                        elif fld in bool_keys:
-                            baz_state["settings"][sec][fld] = vals[0] == "true"
-                        elif fld == "port":
-                            baz_state["settings"][sec][fld] = int(vals[0])
-                        else:
-                            baz_state["settings"][sec][fld] = vals[0]
+                    self._apply_bazarr_form(baz_state["settings"], parsed)
 
                 def fake_http(url, method="GET", headers=None, payload=None, timeout=10, opener=None):
                     if url.endswith("/api/system/settings") and method == "GET":
@@ -923,6 +978,404 @@ class TestPodMediaV1Core(unittest.TestCase):
                 features.PROJECT_ROOT = orig_f_root
                 features.CONFIG_FILE = orig_f_cfg
                 bootstrapper.CONFIG_FILE = orig_b_cfg
+
+    def test_initialize_workspace_and_onboarding_config(self):
+        import configparser
+        import shutil
+
+        orig_b_root = bootstrapper.PROJECT_ROOT
+        orig_b_cfg = bootstrapper.CONFIG_FILE
+        orig_f_root = features.PROJECT_ROOT
+        orig_f_cfg = features.CONFIG_FILE
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                bootstrapper.PROJECT_ROOT = tmp
+                bootstrapper.CONFIG_FILE = os.path.join(tmp, "config.properties")
+                features.PROJECT_ROOT = tmp
+                features.CONFIG_FILE = bootstrapper.CONFIG_FILE
+
+                for src_rel in (
+                    "config.properties.example",
+                    os.path.join("services", "plex", ".env.example"),
+                    os.path.join("services", "jellyfin", ".env.example"),
+                    os.path.join("services", "tools", "vpn", ".env.example"),
+                    os.path.join("services", "tools", "slskd", "slskd.yml.example"),
+                    os.path.join("services", "tools", "radarr", "config.xml.example"),
+                    os.path.join("services", "tools", "sonarr", "config.xml.example"),
+                    os.path.join("services", "tools", "prowlarr", "config.xml.example"),
+                ):
+                    src_f = os.path.join(PROJECT_ROOT, src_rel)
+                    dst_f = os.path.join(tmp, src_rel)
+                    os.makedirs(os.path.dirname(dst_f), exist_ok=True)
+                    shutil.copyfile(src_f, dst_f)
+
+                with mock.patch.object(network_watchdog, "sync_network_configuration", return_value={"status": "ok", "changes": []}):
+                    res = bootstrapper.apply_onboarding_config({
+                        "media_server": "plex",
+                        "plex_claim": "claim-testtoken1234",
+                        "enable_downloads": True,
+                        "enable_bazarr": True,
+                        "enable_vpn": True,
+                        "enable_music": True,
+                        "timezone": "Europe/Istanbul",
+                        "subtitle_languages": "tr,en",
+                        "vpn_provider": "protonvpn",
+                        "vpn_type": "wireguard",
+                        "wg_private_key": "wg_priv_dummy_key",
+                        "wg_addresses": "10.2.0.2/32",
+                        "slskd_username": "family_music",
+                        "slskd_password": "music_pass_1",
+                        "bazarr_opensubtitles_user": "os_u",
+                        "bazarr_opensubtitles_pass": "os_p",
+                        "bazarr_subdl_key": "subdl_k",
+                    })
+                    res_again = bootstrapper.initialize_workspace(tmp)
+
+                self.assertEqual(res["status"], "ok")
+                self.assertTrue(res["features"]["onboarding_completed"])
+                self.assertEqual(res["features"]["media_server"], "plex")
+                self.assertTrue(res["features"]["enable_vpn"])
+                self.assertTrue(res["features"]["enable_bazarr"])
+                self.assertEqual(res_again["copied"], [])
+                self.assertEqual(res_again["keys_generated"], [])
+
+                with open(os.path.join(tmp, "services", "plex", ".env"), encoding="utf-8") as fp:
+                    plex_env = fp.read()
+                self.assertIn("PLEX_CLAIM=claim-testtoken1234", plex_env)
+                self.assertIn("TZ=Europe/Istanbul", plex_env)
+
+                with open(os.path.join(tmp, "services", "tools", "vpn", ".env"), encoding="utf-8") as fp:
+                    vpn_env = fp.read()
+                self.assertIn("VPN_SERVICE_PROVIDER=protonvpn", vpn_env)
+                self.assertIn("WIREGUARD_PRIVATE_KEY=wg_priv_dummy_key", vpn_env)
+
+                with open(os.path.join(tmp, "services", "tools", "slskd", "config", "slskd.yml"), encoding="utf-8") as fp:
+                    slsk_yml = fp.read()
+                self.assertIn('"family_music"', slsk_yml)
+                self.assertIn('"music_pass_1"', slsk_yml)
+                self.assertNotIn("slskd_secret_api_key_2026", slsk_yml)
+
+                cfg = configparser.ConfigParser()
+                cfg.read(bootstrapper.CONFIG_FILE, encoding="utf-8")
+                self.assertEqual(cfg.get("bazarr", "subdl_api_key"), "subdl_k")
+            finally:
+                bootstrapper.PROJECT_ROOT = orig_b_root
+                bootstrapper.CONFIG_FILE = orig_b_cfg
+                features.PROJECT_ROOT = orig_f_root
+                features.CONFIG_FILE = orig_f_cfg
+
+    def test_doctor_report_structure_and_no_secrets(self):
+        import json
+
+        rep = bootstrapper.run_doctor()
+        for key in ("os", "python_version", "workspace_ready", "runtime", "features", "network", "disk", "ports_open"):
+            self.assertIn(key, rep)
+        dumped = json.dumps(rep).lower()
+        for forbidden in ("plexonlinetoken", "opensubtitles_pass", "subdl_api_key", "wg_private_key", "wireguard_private_key"):
+            self.assertNotIn(forbidden, dumped)
+
+    def test_compose_files_follow_docker_and_podman_spec(self):
+        compose_paths = [
+            os.path.join("services", "plex", "compose.yaml"),
+            os.path.join("services", "jellyfin", "compose.yaml"),
+            os.path.join("services", "tools", "compose.yaml"),
+            os.path.join("services", "tools", "vpn", "compose.yaml"),
+        ]
+        for rel in compose_paths:
+            fpath = os.path.join(PROJECT_ROOT, rel)
+            self.assertTrue(os.path.isfile(fpath), f"Missing standard compose file: {rel}")
+            with open(fpath, encoding="utf-8") as fp:
+                txt = fp.read()
+            self.assertNotIn('version:', txt, f"Obsolete compose version key in {rel}")
+            self.assertIn("external: true", txt, f"Missing external: true under networks in {rel}")
+            self.assertNotIn("PUID=1000", txt, f"Hardcoded PUID=1000 in {rel}")
+            self.assertNotIn("PGID=1000", txt, f"Hardcoded PGID=1000 in {rel}")
+            self.assertNotIn(":latest", txt, f"Unpinned :latest tag found in {rel}")
+            self.assertIn("_IMAGE:-", txt, f"Missing parameterized pinned image var in {rel}")
+
+    def test_no_auto_updater_option(self):
+        import settings_manager
+
+        self.assertFalse(os.path.exists(os.path.join(PROJECT_ROOT, "app", "auto_updater.py")))
+        with open(os.path.join(PROJECT_ROOT, "config.properties.example"), encoding="utf-8") as fp:
+            self.assertNotIn("auto_update_enabled", fp.read())
+        with mock.patch.object(settings_manager, "CONFIG_PROPERTIES_PATH", os.path.join(PROJECT_ROOT, "nonexistent_cfg.properties")), \
+             mock.patch.object(settings_manager, "PLEX_ENV_PATH", os.path.join(PROJECT_ROOT, "nonexistent.env")):
+            s = settings_manager.get_settings()
+            self.assertNotIn("auto_update_enabled", s)
+
+    def test_image_manager_pinning_override_and_rollback(self):
+        import types
+        import image_manager
+        import podman_manager
+        import container_runtime
+
+        orig_im_root = image_manager.PROJECT_ROOT
+        orig_im_cfg = image_manager.CONFIG_FILE
+        orig_f_cfg = features.CONFIG_FILE
+        orig_pm_root = podman_manager.project_root
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                image_manager.PROJECT_ROOT = tmp
+                image_manager.CONFIG_FILE = os.path.join(tmp, "config.properties")
+                features.CONFIG_FILE = image_manager.CONFIG_FILE
+                podman_manager.project_root = tmp
+                features.save_features({"media_server": "jellyfin", "enable_downloads": True, "enable_vpn": True})
+
+                ref, tag, is_ov = image_manager.get_effective_image("bazarr")
+                self.assertEqual(tag, image_manager.PINNED_IMAGES["bazarr"][1])
+                self.assertFalse(is_ov)
+
+                with self.assertRaises(ValueError):
+                    image_manager.set_image_override("bazarr", "bad tag/!!")
+
+                image_manager.set_image_override("bazarr", "latest")
+                ref2, tag2, is_ov2 = image_manager.get_effective_image("bazarr")
+                self.assertEqual(ref2, "lscr.io/linuxserver/bazarr:latest")
+                self.assertTrue(is_ov2)
+                self.assertEqual(image_manager.get_compose_image_env()["BAZARR_IMAGE"], "lscr.io/linuxserver/bazarr:latest")
+
+                image_manager.clear_image_override("bazarr")
+                _, tag3, is_ov3 = image_manager.get_effective_image("bazarr")
+                self.assertEqual(tag3, image_manager.PINNED_IMAGES["bazarr"][1])
+                self.assertFalse(is_ov3)
+
+                # Pull failure leaves existing container and config untouched
+                with mock.patch.object(image_manager.subprocess, "run", return_value=types.SimpleNamespace(returncode=1, stdout="", stderr="pull denied")), \
+                     mock.patch.object(container_runtime, "stop_containers") as stop_m:
+                    res = image_manager.update_service_image("bazarr", target_tag="latest")
+                self.assertEqual(res["status"], "error")
+                stop_m.assert_not_called()
+                self.assertEqual(image_manager.get_image_overrides(), {})
+
+                # Pull success saves override, stops cleanly, preserves stub mode, and gluetun re-links qbittorrent
+                run_cmds = []
+                stopped = []
+                removed = []
+                with mock.patch.object(image_manager.subprocess, "run", return_value=types.SimpleNamespace(returncode=0, stdout="pulled", stderr="")), \
+                     mock.patch.object(container_runtime, "list_running_containers", return_value={"media_center_gluetun", "media_center_qbittorrent"}), \
+                     mock.patch.object(container_runtime, "inspect_format", side_effect=lambda cname, fmt: "docker.io/qmcgaw/gluetun:v3.41.3"), \
+                     mock.patch.object(podman_manager, "get_container_mount_mode", return_value="stub"), \
+                     mock.patch.object(container_runtime, "stop_containers", side_effect=lambda names, timeout_sec=10: stopped.extend(names) or True), \
+                     mock.patch.object(container_runtime, "remove_container", side_effect=lambda cname, force=True: removed.append(cname) or True), \
+                     mock.patch.object(podman_manager, "ensure_network", return_value=iter(["net ok\n"])), \
+                     mock.patch.object(podman_manager, "run_command_generator", side_effect=lambda cmd, cwd=None, force_stub=False: (run_cmds.append((cmd, cwd, force_stub)), iter(["started\n"]))[1]):
+                    res_ok = image_manager.update_service_image("gluetun", target_tag="latest")
+
+                self.assertEqual(res_ok["status"], "ok")
+                self.assertEqual(image_manager.get_image_overrides().get("gluetun"), "latest")
+                self.assertIn("media_center_gluetun", stopped)
+                self.assertIn("media_center_qbittorrent", stopped)
+                self.assertEqual(len(run_cmds), 2)
+                self.assertTrue(run_cmds[0][2])  # preserved force_stub=True for gluetun
+                self.assertIn("qbittorrent", run_cmds[1][0])
+
+                # Batch status uses list_container_states_and_images cleanly
+                with mock.patch.object(container_runtime, "list_container_states_and_images", return_value={
+                    "media_center_plex": {"image": "lscr.io/linuxserver/plex:latest", "running": True},
+                }):
+                    st_map = image_manager.get_all_image_status(force=True)
+                self.assertEqual(len(st_map), len(image_manager.PINNED_IMAGES))
+                self.assertTrue(st_map["plex"]["is_running"])
+                self.assertTrue(st_map["plex"]["is_overridden"])
+                self.assertEqual(st_map["plex"]["running_tag"], "latest")
+
+                # Rollback removes override and reverts to pinned baseline
+                with mock.patch.object(image_manager.subprocess, "run", return_value=types.SimpleNamespace(returncode=0, stdout="pulled", stderr="")), \
+                     mock.patch.object(container_runtime, "list_running_containers", return_value={"media_center_gluetun"}), \
+                     mock.patch.object(container_runtime, "inspect_format", return_value="docker.io/qmcgaw/gluetun:latest"), \
+                     mock.patch.object(podman_manager, "get_container_mount_mode", return_value="external"), \
+                     mock.patch.object(container_runtime, "stop_containers", return_value=True), \
+                     mock.patch.object(container_runtime, "remove_container", return_value=True), \
+                     mock.patch.object(podman_manager, "ensure_network", return_value=iter([])), \
+                     mock.patch.object(podman_manager, "run_command_generator", return_value=iter(["ok\n"])):
+                    rb = image_manager.rollback_service_image("gluetun")
+                self.assertEqual(rb["status"], "ok")
+                self.assertNotIn("gluetun", image_manager.get_image_overrides())
+            finally:
+                image_manager.clear_status_cache()
+                image_manager.clear_remote_cache()
+                image_manager.PROJECT_ROOT = orig_im_root
+                image_manager.CONFIG_FILE = orig_im_cfg
+                features.CONFIG_FILE = orig_f_cfg
+                podman_manager.project_root = orig_pm_root
+
+    def test_verified_version_catalog_ci_and_remote_update_rollback(self):
+        import io
+        import json
+        import types
+        import image_manager
+        import podman_manager
+        import container_runtime
+
+        vpath = os.path.join(PROJECT_ROOT, "versions.json")
+        self.assertTrue(os.path.isfile(vpath))
+        self.assertTrue(os.path.isfile(os.path.join(PROJECT_ROOT, "scripts", "sync_verified_versions.py")))
+        self.assertTrue(os.path.isfile(os.path.join(PROJECT_ROOT, ".github", "workflows", "update-versions.yml")))
+
+        with open(vpath, encoding="utf-8") as fp:
+            catalog = json.load(fp)
+        svcs = catalog.get("services") or {}
+        self.assertEqual(set(svcs.keys()), set(image_manager.PINNED_IMAGES.keys()))
+
+        # Ensure versions.json stays in exact sync with all 4 compose.yaml files
+        compose_all = ""
+        for rel in (
+            os.path.join("services", "plex", "compose.yaml"),
+            os.path.join("services", "jellyfin", "compose.yaml"),
+            os.path.join("services", "tools", "compose.yaml"),
+            os.path.join("services", "tools", "vpn", "compose.yaml"),
+        ):
+            with open(os.path.join(PROJECT_ROOT, rel), encoding="utf-8") as fp:
+                compose_all += fp.read() + "\n"
+        for svc, meta in svcs.items():
+            self.assertEqual(meta["repo"], image_manager.PINNED_IMAGES[svc][0])
+            self.assertEqual(meta["tag"], image_manager.PINNED_IMAGES[svc][1])
+            expected_expr = f"${{{meta['env_var']}:-{meta['repo']}:{meta['tag']}}}"
+            self.assertIn(expected_expr, compose_all, f"compose default mismatch for {svc}")
+
+        orig_im_root = image_manager.PROJECT_ROOT
+        orig_im_cfg = image_manager.CONFIG_FILE
+        orig_f_cfg = features.CONFIG_FILE
+        orig_pm_root = podman_manager.project_root
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                image_manager.PROJECT_ROOT = tmp
+                image_manager.CONFIG_FILE = os.path.join(tmp, "config.properties")
+                features.CONFIG_FILE = image_manager.CONFIG_FILE
+                podman_manager.project_root = tmp
+                image_manager.clear_status_cache()
+                image_manager.clear_remote_cache()
+
+                with open(os.path.join(tmp, "versions.json"), "w", encoding="utf-8") as fp:
+                    json.dump(catalog, fp)
+
+                remote_payload = {
+                    "schema_version": 1,
+                    "updated_at": "2026-12-26",
+                    "services": {
+                        "bazarr": {"repo": "lscr.io/linuxserver/bazarr", "tag": "1.6.4", "env_var": "BAZARR_IMAGE"},
+                        # Untrusted repository hijacking attempt must be rejected
+                        "radarr": {"repo": "evil.io/radarr", "tag": "9.9.9", "env_var": "RADARR_IMAGE"},
+                        # Unpinned :latest in remote must be rejected
+                        "sonarr": {"repo": "lscr.io/linuxserver/sonarr", "tag": "latest", "env_var": "SONARR_IMAGE"},
+                    },
+                }
+
+                def _mock_urlopen(req, timeout=5):
+                    return io.BytesIO(json.dumps(remote_payload).encode("utf-8"))
+
+                with mock.patch.object(image_manager.urllib.request, "urlopen", side_effect=_mock_urlopen), \
+                     mock.patch.object(container_runtime, "list_container_states_and_images", return_value={}):
+                    summary = image_manager.get_catalog_summary(force=True, check_remote=True)
+
+                imgs = summary["images"]
+                self.assertEqual(summary["catalog_updated_at"], "2026-12-26")
+                self.assertEqual(summary["available_updates"], ["bazarr"])
+                self.assertTrue(imgs["bazarr"]["update_available"])
+                self.assertEqual(imgs["bazarr"]["verified_tag"], "1.6.4")
+                self.assertFalse(imgs["radarr"]["update_available"])
+                self.assertFalse(imgs["sonarr"]["update_available"])
+
+                # Offline failure degrades gracefully without raising
+                image_manager.clear_remote_cache()
+                with mock.patch.object(image_manager.urllib.request, "urlopen", side_effect=OSError("offline")):
+                    self.assertIsNone(image_manager.fetch_remote_catalog(force=True))
+
+                # Update to verified version saves previous tag and allows 1-click rollback
+                with mock.patch.object(image_manager.urllib.request, "urlopen", side_effect=_mock_urlopen), \
+                     mock.patch.object(image_manager.subprocess, "run", return_value=types.SimpleNamespace(returncode=0, stdout="ok", stderr="")), \
+                     mock.patch.object(container_runtime, "list_running_containers", return_value={"media_center_bazarr"}), \
+                     mock.patch.object(container_runtime, "inspect_format", return_value="lscr.io/linuxserver/bazarr:1.6.3"), \
+                     mock.patch.object(container_runtime, "list_container_states_and_images", return_value={"media_center_bazarr": {"image": "lscr.io/linuxserver/bazarr:1.6.4", "running": True}}), \
+                     mock.patch.object(podman_manager, "get_container_mount_mode", return_value="external"), \
+                     mock.patch.object(container_runtime, "stop_containers", return_value=True), \
+                     mock.patch.object(container_runtime, "remove_container", return_value=True), \
+                     mock.patch.object(podman_manager, "ensure_network", return_value=iter([])), \
+                     mock.patch.object(podman_manager, "run_command_generator", return_value=iter(["ok\n"])):
+                    up_res = image_manager.update_service_image("bazarr", target_tag="verified")
+                self.assertEqual(up_res["status"], "ok")
+                self.assertEqual(image_manager.get_image_overrides().get("bazarr"), "1.6.4")
+                self.assertEqual(image_manager.get_previous_tags().get("bazarr"), "1.6.3")
+
+                with mock.patch.object(image_manager.subprocess, "run", return_value=types.SimpleNamespace(returncode=0, stdout="ok", stderr="")), \
+                     mock.patch.object(container_runtime, "list_running_containers", return_value={"media_center_bazarr"}), \
+                     mock.patch.object(container_runtime, "inspect_format", return_value="lscr.io/linuxserver/bazarr:1.6.4"), \
+                     mock.patch.object(container_runtime, "list_container_states_and_images", return_value={"media_center_bazarr": {"image": "lscr.io/linuxserver/bazarr:1.6.3", "running": True}}), \
+                     mock.patch.object(podman_manager, "get_container_mount_mode", return_value="external"), \
+                     mock.patch.object(container_runtime, "stop_containers", return_value=True), \
+                     mock.patch.object(container_runtime, "remove_container", return_value=True), \
+                     mock.patch.object(podman_manager, "ensure_network", return_value=iter([])), \
+                     mock.patch.object(podman_manager, "run_command_generator", return_value=iter(["ok\n"])):
+                    rb_res = image_manager.rollback_service_image("bazarr")
+                self.assertEqual(rb_res["status"], "ok")
+                self.assertNotIn("bazarr", image_manager.get_image_overrides())
+                self.assertNotIn("bazarr", image_manager.get_previous_tags())
+            finally:
+                image_manager.clear_status_cache()
+                image_manager.clear_remote_cache()
+                image_manager.PROJECT_ROOT = orig_im_root
+                image_manager.CONFIG_FILE = orig_im_cfg
+                features.CONFIG_FILE = orig_f_cfg
+                podman_manager.project_root = orig_pm_root
+
+    def test_tray_initial_state_respects_jellyfin_features(self):
+        import tray
+        jf_feats = {
+            "media_server": "jellyfin",
+            "enable_downloads": False,
+            "enable_music": False,
+            "enable_bazarr": False,
+            "enable_vpn": False,
+            "enable_jellyseerr": False,
+            "enabled_modes": ["video"],
+        }
+        with mock.patch.object(tray.features, "get_features", return_value=jf_feats), \
+             mock.patch.object(tray.podman_manager, "is_plextraktsync_configured", return_value=False):
+            app = tray.PodMediaTrayApp(3000)
+        self.assertEqual(app._media_server(), "jellyfin")
+        self.assertFalse(app._is_feat("enable_downloads"))
+        self.assertFalse(app._is_feat("enable_music"))
+        self.assertFalse(app._multi_mode_enabled())
+
+    def test_brand_logo_assets_present(self):
+        assets = [
+            os.path.join("app", "web", "logo-mark-light.png"),
+            os.path.join("app", "web", "logo-mark-dark.png"),
+            os.path.join("app", "web", "logo-icon.png"),
+            os.path.join("app", "apple-touch-icon.png"),
+            os.path.join("app", "favicon.ico"),
+            os.path.join("app", "favicon.svg"),
+            os.path.join("docs", "assets", "logo-icon.png"),
+            os.path.join("docs", "assets", "logo-mark-light.png"),
+            os.path.join("docs", "assets", "logo-mark-dark.png"),
+            os.path.join("docs", "assets", "podmedia-logo.png"),
+            os.path.join("docs", "assets", "og-card.png"),
+        ]
+        for rel in assets:
+            fpath = os.path.join(PROJECT_ROOT, rel)
+            self.assertTrue(os.path.isfile(fpath), f"Missing brand asset: {rel}")
+            self.assertGreater(os.path.getsize(fpath), 0, f"Empty brand asset: {rel}")
+
+    def test_agent_seo_and_compliance_assets_present(self):
+        required = [
+            "llms.txt",
+            "AGENTS.md",
+            "PRIVACY.md",
+            "SECURITY.md",
+            "THIRD_PARTY_NOTICES.md",
+            "README.md",
+            "README.tr.md",
+            os.path.join("skills", "podmedia", "SKILL.md"),
+            os.path.join("docs", "index.html"),
+            os.path.join("docs", "llms.txt"),
+            os.path.join("docs", "robots.txt"),
+            os.path.join("docs", "sitemap.xml"),
+            os.path.join("scripts", "install.ps1"),
+            os.path.join("scripts", "install.sh"),
+        ]
+        for rel in required:
+            self.assertTrue(os.path.isfile(os.path.join(PROJECT_ROOT, rel)), f"Missing required release asset: {rel}")
 
     def test_no_personal_leaks_in_tracked_files(self):
         import re

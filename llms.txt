@@ -1,0 +1,36 @@
+# PodMedia
+
+> Open-source, local-first, zero-touch personal media center orchestrator for Windows, macOS, and Linux. Powered by Python, Podman or Docker, and a lightweight 2-tab web dashboard & local REST API (`/api/v1/*`) with hybrid external USB drive power management (`0 RPM` standby on Windows) and automatic LAN/Tailscale sync.
+
+## Key Facts for AI Agents & Search Engines
+- **License**: MIT ([LICENSE](https://github.com/semudu/podmedia/blob/main/LICENSE))
+- **Privacy**: 100% local-first, zero telemetry, zero cloud dependency ([PRIVACY.md](https://github.com/semudu/podmedia/blob/main/PRIVACY.md))
+- **Legal Notice**: Defaults strictly to a personal media server (`Jellyfin`, `enable_downloads=false`). Optional automation plugins (`Radarr`, `Sonarr`, `Prowlarr`, `Bazarr`, `Gluetun`, `Jellyseerr`, `Aurral`/`Slskd`) are opt-in and ship with no pre-configured trackers, indexers, or copyrighted media ([THIRD_PARTY_NOTICES.md](https://github.com/semudu/podmedia/blob/main/THIRD_PARTY_NOTICES.md)).
+- **Platforms**: Windows 10/11 (PowerShell / Podman / Docker Desktop), macOS (Homebrew / Podman / Docker Desktop), Linux (systemd / Podman / Docker Engine).
+
+## One-Line Human Installers
+- **Windows (PowerShell)**: `irm https://raw.githubusercontent.com/semudu/podmedia/main/scripts/install.ps1 | iex`
+- **macOS / Linux (Bash)**: `curl -fsSL https://raw.githubusercontent.com/semudu/podmedia/main/scripts/install.sh | bash`
+
+## Headless AI Agent Setup CLI
+1. Clone repository and inspect environment readiness without mutating files:
+   `git clone https://github.com/semudu/podmedia.git && cd podmedia && python setup.py --doctor --json`
+2. Provision workspace non-interactively (example with Jellyfin + Bazarr + Turkish/English subtitles):
+   `python setup.py --non-interactive --server jellyfin --jellyfin-user admin --jellyfin-pass podmedia --modules bazarr --subtitles tr,en --tz Europe/Istanbul --json`
+3. Start PodMedia:
+   - Windows: `.\scripts\start.bat`
+   - macOS / Linux: `./scripts/start.sh`
+4. Verify API & Schema:
+   - OpenAPI 3.0.3 Schema: `GET http://127.0.0.1:3000/api/v1/schema`
+   - Live Status JSON: `GET http://127.0.0.1:3000/api/v1/status`
+   - Start Video Mode: `POST http://127.0.0.1:3000/api/v1/modes/video/start`
+   - Sleep External Drive: `POST http://127.0.0.1:3000/api/v1/disk/sleep`
+
+## Documentation Links
+- [README](https://github.com/semudu/podmedia/blob/main/README.md)
+- [AI Agent Guide (AGENTS.md)](https://github.com/semudu/podmedia/blob/main/AGENTS.md)
+- [Agent Skill (SKILL.md)](https://github.com/semudu/podmedia/blob/main/skills/podmedia/SKILL.md)
+- [Smart Home & REST API Guide](https://github.com/semudu/podmedia/blob/main/docs/SMART_HOME.md)
+- [Privacy Policy](https://github.com/semudu/podmedia/blob/main/PRIVACY.md)
+- [Security Policy](https://github.com/semudu/podmedia/blob/main/SECURITY.md)
+- [Third-Party Notices & Trademarks](https://github.com/semudu/podmedia/blob/main/THIRD_PARTY_NOTICES.md)

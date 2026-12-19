@@ -1,53 +1,72 @@
-# <img src="app/favicon.svg" width="32" align="absmiddle" alt="PodMedia"> PodMedia
+<p align="center">
+  <img src="docs/assets/podmedia-logo.png" width="440" alt="PodMedia — Personal Media Center Orchestrator">
+</p>
 
-**PodMedia** is an open-source, modular, zero-touch **Personal Media Center Orchestrator** built for everyday home PCs + external USB archive drives — powered by **Podman or Docker**, **Python**, and a crisp 2-tab Web UI (**Home** & **Admin**) with Light/Dark themes and TR/EN localization.
+# <img src="docs/assets/logo-icon.png" width="32" align="absmiddle" alt="PodMedia"> PodMedia
 
-Unlike 24/7 Linux NAS stacks, PodMedia is designed for real desktop setups: pick **Jellyfin** *(100% free & open-source default)* or **Plex**, enable only the modules you want, keep your external archive drive completely asleep (`0 RPM` on Windows) when unused, and access or trigger everything remotely over **Tailscale** or the local `/api/v1` REST API.
+**PodMedia** is an open-source, 100% local-first **Personal Media Center Orchestrator** for **Windows, macOS, and Linux** — powered by **Podman or Docker**, **Python**, and a crisp 2-tab Web UI (**Home** & **Admin**) with Light-first & Cinema Dark themes, a 5-step Web Onboarding Wizard, and full TR/EN localization.
+
+[English](README.md) · [Türkçe](README.tr.md) · [AI Agents Guide](AGENTS.md) · [llms.txt](llms.txt) · [Project Site](https://semudu.github.io/podmedia/)
 
 ---
 
 ## ✨ Key Highlights
 
-- **Podman & Docker Compose Parity**: Auto-detects `podman` (`podman-compose` / `podman compose`) or `docker` (`docker compose` / `docker-compose`) seamlessly using unified compose manifests.
-- **Choose Your Media Server**:
-  - **Jellyfin** *(Default — 100% free & open-source, zero-touch setup wizard, automatic Movies/Series/Music libraries, API key provisioning)*
-  - **Plex** *(Full support for Plex Watchlist, Plexamp ratings/deletion sync, and PlexTraktSync)*
-- **Modular Stack (Dynamic 2-Tab UI)**:
+- **Podman & Docker Compose Parity**: Auto-detects `podman` (`podman-compose` / `podman compose`) or `docker` (`docker compose` / `docker-compose`) using unified standard Compose Specification `compose.yaml` manifests (`external: true` network, parameterized `PUID`/`PGID`, SELinux-safe `:z` mounts).
+- **Pinned Release Versions & 1-Click Rollback**: Every container image ships pinned to a verified release version with zero surprise background auto-updates — update any individual service on demand from **Admin** or roll back to the PodMedia release baseline in one click.
+- **Legal-First Personal Media Server Defaults**:
+  - Brand-new installs default strictly to a **Personal Media Server** (**Jellyfin** 100% free & open-source default, or optional **Plex** via `PLEX_CLAIM`), with automation modules disabled until explicitly enabled by you.
+- **5-Step Zero-Touch Onboarding Wizard**:
+  - Walks through **System Preflight** (runtime start button), **Jellyfin / Plex Claim**, **Storage & External Archive Disk selection**, **Optional Modules & Credentials** (Gluetun VPN, Bazarr subtitles, Slskd/ListenBrainz), and **Auto-Detected Browser Timezone (`TZ`) + Tailscale**.
+- **Optional Modular Integrations (Dynamic UI)**:
   - Unused modules are never pulled, never run, and stay hidden from the UI:
-    - **Downloads Automation** *(optional)*: Radarr, Sonarr, Prowlarr, qBittorrent, FlareSolverr
-    - **Auto Subtitles** *(optional)*: **Bazarr** (auto-wired to Radarr & Sonarr, default `tr/en` language profile, and **6 pre-enabled zero-login free providers**: `embeddedsubtitles`, `bsplayer`, `yifysubtitles`, `subf2m`, `subtitlecat`, `subvault`, plus optional OpenSubtitles.com / SubDL in Settings)
-    - **VPN Kill-Switch** *(optional)*: **Gluetun** routes `qBittorrent` traffic through `network_mode: "container:media_center_gluetun"` cleanly with zero port conflicts
-    - **Request Portal** *(optional — Jellyfin)*: **Jellyseerr** (auto-linked to Jellyfin, libraries, Radarr, and Sonarr)
-    - **Music & Lossless FLAC** *(optional)*: **Aurral** + **Slskd** (ListenBrainz sync & scheduled discovery)
-- **External Drive Support (OS Notes)**:
-  - **Windows**: Full hybrid storage engine — recognizes registered archive drives by `.podmedia_disk_id` / hardware serial, transfers local downloads to external storage with live ETA, mounts safely into Podman WSL2 VM, and puts ONLY the registered drive into `0 RPM` standby when unused.
-  - **macOS / Linux**: Runs the full container stack & detects mounted external volumes under `/Volumes`, `/media`, `/run/media`, `/mnt`.
-- **Automatic Network Watchdog**:
-  - Silently tracks LAN & Tailscale IP changes (e.g., Wi-Fi → Ethernet) and keeps Jellyfin/Plex and `*arr AllowedHosts` synchronized.
-- **Local Launchers & Clean REST API (`/api/v1`)**:
-  - Control modes via lightweight `scripts/start_*.bat` / `.sh` scripts or `/api/v1/*` ([docs/SMART_HOME.md](docs/SMART_HOME.md)), with flexible `idle_exit` standby vs zero-footprint shutdown.
+    - **Media Library Automation** *(optional)*: Radarr, Sonarr, Prowlarr, qBittorrent (plus FlareSolverr companion), auto-wired together with `{tmdb}`/`{tvdb}` naming and direct Connect library refreshes.
+    - **Auto Subtitles** *(optional)*: **Bazarr** auto-wired with multi-language profiles (`tr/en`), built-in free zero-login subtitle providers, **`ffsubsync`** audio/reference alignment (framerate drift fix & 120s offset window), Subzero text cleanup (`common`, `remove_tags`, `OCR_fixes`, `remove_HI`), and optional OpenSubtitles.com / SubDL accounts.
+    - **VPN Kill-Switch** *(optional)*: **Gluetun** isolates download traffic through `network_mode: "container:media_center_gluetun"` with zero port conflicts.
+    - **Request Portal** *(optional — Jellyfin)*: **Jellyseerr** auto-linked to Jellyfin, libraries, Radarr, and Sonarr.
+    - **Music & Lossless Library** *(optional)*: **Aurral** + **Slskd** (ListenBrainz sync & scheduled discovery).
+- **External Archive Drive Power Management (`0 RPM`)**:
+  - **Windows**: Hybrid storage engine identifies only your registered archive disk via `.podmedia_disk_id` / hardware serial, transfers local media cleanly, and spins down ONLY your registered drive when stopped.
+  - **macOS / Linux**: Detects mounted external volumes under `/Volumes`, `/media`, `/run/media`, and `/mnt`.
+- **Automatic Network & IP Watchdog**:
+  - Persists host state in `run/network_state.json`, detects LAN or Tailscale IP switches (e.g. Wi-Fi → Ethernet) at startup and every 120s, and updates player advertise URLs, `*arr AllowedHosts`, Bazarr, and Plex.tv account webhooks automatically.
+- **AI-Agent & Smart Home Native**:
+  - Headless `setup.py --non-interactive --json` & `--doctor --json`, OpenAPI schema at `GET /api/v1/schema`, [llms.txt](llms.txt), [AGENTS.md](AGENTS.md), and reusable [PodMedia Agent Skill](skills/podmedia/SKILL.md).
 
 ---
 
-## 🚀 Quick Start (5 Minutes)
+## 🚀 Quick Start
 
-### Prerequisites
-- **Python 3.9+** ([python.org](https://www.python.org/downloads/))
-- **Podman** ([podman.io](https://podman.io)) **or Docker** ([docker.com](https://www.docker.com))
+### Option A — 1-Line Installer (Windows, macOS & Linux)
 
-### 1. Clone & Initialize
+**Windows (PowerShell):**
+```powershell
+irm https://raw.githubusercontent.com/semudu/podmedia/main/scripts/install.ps1 | iex
+```
+
+**macOS & Linux (Bash):**
+```bash
+curl -fsSL https://raw.githubusercontent.com/semudu/podmedia/main/scripts/install.sh | bash
+```
+
+Then open **`http://localhost:3000`** to finish the **5-Step Web Setup Wizard**.
+*(Windows + Podman users who want LAN/mobile access on their local network can run `scripts\network\fix_plex_access.bat` once as Administrator to configure Windows firewall & `portproxy` rules.)*
+
+### Option B — Manual / Source Install
 ```bash
 git clone https://github.com/semudu/podmedia.git
 cd podmedia
 python setup.py
 ```
-
-### 2. Launch PodMedia
-- **Windows**: `.\scripts\start.bat` *(or build a clean standalone bundle via `.\scripts\build_windows_installer.ps1`)*
+- **Windows**: `.\scripts\start.bat` *(or build a standalone bundle via `.\scripts\build_windows_installer.ps1`)*
 - **macOS / Linux**: `./scripts/start.sh`
 
-### 3. Complete the 3-Step Web Wizard
-Open **`http://localhost:3000`** — choose **Jellyfin** or **Plex**, pick your modules, and start streaming with zero manual container wizards.
+### Option C — Headless CLI for AI Agents & Automation
+```bash
+python setup.py --doctor --json
+python setup.py --non-interactive --server jellyfin --modules bazarr --subtitles tr,en --tz Europe/Istanbul --json
+```
+See [AGENTS.md](AGENTS.md) and [skills/podmedia/SKILL.md](skills/podmedia/SKILL.md) for the full agent playbook.
 
 ---
 
@@ -55,21 +74,25 @@ Open **`http://localhost:3000`** — choose **Jellyfin** or **Plex**, pick your 
 
 | Application | Module | Default Port |
 | :--- | :--- | :--- |
-| **Jellyfin** *(or **Plex**)* | Media Server & Streaming | `8096` *(or `32400`)* |
-| **Radarr / Sonarr / Prowlarr** | Movie, TV & Indexer Automation | `7878` / `8989` / `9696` |
-| **qBittorrent / FlareSolverr** | Download Client & Proxy | `8080` / `8191` |
-| **Bazarr** *(Optional)* | Automatic Subtitles (Free Providers Pre-Enabled) | `6767` |
-| **Gluetun** *(Optional)* | WireGuard / OpenVPN Kill-Switch for qBittorrent | `8080` (shared) |
+| **Jellyfin** *(or **Plex**)* | Personal Media Server | `8096` *(or `32400`)* |
+| **Radarr / Sonarr / Prowlarr** *(Optional)* | Movie, TV & Indexer Automation | `7878` / `8989` / `9696` |
+| **qBittorrent / FlareSolverr** *(Optional)* | Download Client & HTTP Helper | `8080` / `8191` |
+| **Bazarr** *(Optional)* | Automatic Subtitles & `ffsubsync` Sync | `6767` |
+| **Gluetun** *(Optional)* | WireGuard / OpenVPN Kill-Switch | `8080` (shared) |
 | **Jellyseerr** *(Optional)* | Family Request Portal (Jellyfin) | `5055` |
-| **Aurral / Slskd** *(Optional)* | Music Discovery & FLAC Downloader | `3001` / `5030` |
-
-> **Disclaimer**: PodMedia ships with no pre-configured torrent indexers, trackers, or copyrighted media; users connect only their own legal media libraries and sources.
+| **Aurral / Slskd** *(Optional)* | Music Discovery & Client | `3001` / `5030` |
 
 ---
 
-## 📖 Documentation & Testing
-- [Smart Home, REST API (`/api/v1`) & Tailscale Guide](docs/SMART_HOME.md)
-- Run automated tests locally: `python -m unittest discover -s tests -v`
+## 📖 Privacy, Security, Legal & Documentation
+- **Local-First & Zero Telemetry**: [Privacy Policy (PRIVACY.md)](PRIVACY.md)
+- **LAN / Tailscale Security Practices**: [Security Policy (SECURITY.md)](SECURITY.md)
+- **Upstream Licenses & Trademark Notice**: [Third-Party Notices (THIRD_PARTY_NOTICES.md)](THIRD_PARTY_NOTICES.md)
+- **REST API & Smart Home Integration**: [Smart Home Guide](docs/SMART_HOME.md)
+- **AI Agent Instructions**: [AGENTS.md](AGENTS.md) · [llms.txt](llms.txt)
+- **Run Automated Tests**: `python -m unittest discover -s tests -v`
+
+> **Disclaimer**: PodMedia orchestrates locally pulled third-party containers solely for your own personal media libraries and authorized sources. It ships with zero pre-configured indexers, trackers, copyrighted content, or analytics. Plex®, Jellyfin, Docker®, Podman, Tailscale®, Windows®, and macOS® are trademarks of their respective owners ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 ## 📄 License
-[MIT License](LICENSE) — free and open-source for personal home media setups.
+[MIT License](LICENSE)

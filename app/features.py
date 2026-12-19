@@ -29,7 +29,7 @@ def _detect_legacy_defaults():
         }
     return {
         "media_server": "jellyfin",
-        "enable_downloads": True,
+        "enable_downloads": False,
         "enable_music": False,
         "enable_bazarr": False,
         "enable_vpn": False,

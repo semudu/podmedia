@@ -1,14 +1,14 @@
-version: "3.8"
+# PodMedia Compose Specification (Podman & Docker compatible; requires external network: media_center_net)
 
 networks:
   media_center_net:
     name: media_center_net
-    driver: bridge
+    external: true
 
 services:
   gluetun:
     container_name: media_center_gluetun
-    image: qmcgaw/gluetun:latest
+    image: ${GLUETUN_IMAGE:-docker.io/qmcgaw/gluetun:v3.41.3}
     cap_add:
       - NET_ADMIN
     devices:
@@ -24,7 +24,7 @@ services:
       - TZ=${TZ:-UTC}
       - FIREWALL_OUTBOUND_SUBNETS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
     volumes:
-      - ./config:/gluetun:Z
+      - ./config:/gluetun:z
     ports:
       - "8080:8080"
       - "6881:6881"
@@ -35,16 +35,16 @@ services:
 
   qbittorrent:
     container_name: media_center_qbittorrent
-    image: lscr.io/linuxserver/qbittorrent:latest
+    image: ${QBITTORRENT_IMAGE:-lscr.io/linuxserver/qbittorrent:5.3.1}
     network_mode: "container:media_center_gluetun"
     depends_on:
       - gluetun
     environment:
-      - PUID=1000
-      - PGID=1000
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
       - TZ=${TZ:-UTC}
       - WEBUI_PORT=8080
     volumes:
-      - ../qbittorrent/config:/config:Z
-      - ${DOWNLOADS_DIR:-../../../downloads}:/downloads:Z
+      - ../qbittorrent/config:/config:z
+      - ${DOWNLOADS_DIR:-../../../downloads}:/downloads:z
     restart: unless-stopped

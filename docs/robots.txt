@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://semudu.github.io/podmedia/sitemap.xml

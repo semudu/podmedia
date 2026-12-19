@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PodMedia — Local-First Personal Media Server Orchestrator for Windows, macOS & Linux</title>
+  <meta name="description" content="PodMedia is an open-source, zero-telemetry personal media center orchestrator built for Jellyfin or Plex, Podman or Docker, external USB drive power standby (0 RPM), Tailscale remote control, and AI-agent headless installation.">
+  <meta name="keywords" content="PodMedia, self-hosted media server, Jellyfin orchestrator, Plex Podman Docker, external HDD standby 0 RPM, Tailscale media server, local-first home server, OpenAPI REST media center">
+  <link rel="canonical" href="https://semudu.github.io/podmedia/">
+  <link rel="icon" type="image/png" href="assets/logo-mark-light.png">
+  <link rel="alternate" type="text/plain" title="LLM & AI Agent Index" href="llms.txt">
+  <meta name="theme-color" content="#f7f9fc">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="PodMedia — Zero-Touch Personal Media Server Orchestrator">
+  <meta property="og:description" content="Local-first personal media server manager for Windows, macOS, and Linux. Powered by Podman or Docker, Jellyfin or Plex, external drive sleep management, and headless CLI setup.">
+  <meta property="og:url" content="https://semudu.github.io/podmedia/">
+  <meta property="og:image" content="https://semudu.github.io/podmedia/assets/og-card.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://semudu.github.io/podmedia/assets/og-card.png">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "PodMedia",
+    "applicationCategory": "MultimediaApplication",
+    "operatingSystem": "Windows, macOS, Linux",
+    "license": "https://opensource.org/licenses/MIT",
+    "url": "https://semudu.github.io/podmedia/",
+    "downloadUrl": "https://github.com/semudu/podmedia",
+    "softwareVersion": "1.0.0",
+    "description": "Open-source, local-first personal media center orchestrator for desktop PCs and external archive drives using Podman or Docker, Jellyfin or Plex, Tailscale network sync, and headless AI-agent provisioning."
+  }
+  </script>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f7f9fc;
+      --surface: #ffffff;
+      --border: rgba(15, 23, 42, 0.10);
+      --text: #111827;
+      --muted: #475569;
+      --accent: #2563eb;
+      --accent-soft: rgba(37, 99, 235, 0.09);
+      --sky: #0284c7;
+      --amber: #ea580c;
+      --mesh: radial-gradient(ellipse 68% 42% at 10% -8%, rgba(37, 99, 235, 0.06), transparent 68%),
+              radial-gradient(ellipse 52% 36% at 92% -6%, rgba(234, 88, 12, 0.05), transparent 64%);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111318;
+        --surface: #181b22;
+        --border: rgba(255, 255, 255, 0.10);
+        --text: #f3f4f6;
+        --muted: #9ca3af;
+        --accent: #3b82f6;
+        --accent-soft: rgba(59, 130, 246, 0.14);
+        --sky: #38bdf8;
+        --mesh: radial-gradient(ellipse 68% 42% at 12% -8%, rgba(37, 99, 235, 0.08), transparent 68%),
+                radial-gradient(ellipse 50% 34% at 90% -6%, rgba(251, 146, 60, 0.045), transparent 64%);
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      background-color: var(--bg);
+      background-image: var(--mesh);
+      background-attachment: fixed;
+      color: var(--text);
+      line-height: 1.6;
+    }
+    .wrap { max-width: 980px; margin: 0 auto; padding: 36px 20px 64px; }
+    header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 42px; }
+    .brand { font-weight: 800; font-size: 1.2rem; letter-spacing: -0.02em; display: flex; align-items: center; gap: 10px; }
+    .pill { font-size: 0.78rem; padding: 3px 10px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); border: 1px solid rgba(37, 99, 235, 0.24); font-weight: 600; }
+    nav { display: flex; gap: 16px; flex-wrap: wrap; font-size: 0.9rem; }
+    nav a { color: var(--muted); text-decoration: none; font-weight: 500; }
+    nav a:hover { color: var(--text); }
+    h1 { font-size: clamp(1.9rem, 4vw, 2.8rem); line-height: 1.15; letter-spacing: -0.03em; margin: 0 0 14px; }
+    .lead { font-size: 1.08rem; color: var(--muted); max-width: 720px; margin: 0 0 28px; }
+    .cta-row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 40px; }
+    .btn { display: inline-flex; align-items: center; padding: 10px 18px; border-radius: 10px; font-weight: 600; text-decoration: none; border: 1px solid var(--border); color: var(--text); background: var(--surface); font-size: 0.92rem; cursor: pointer; }
+    .btn.primary { background: #2563eb; color: #ffffff; border-color: #2563eb; box-shadow: 0 4px 14px rgba(37, 99, 235, 0.24); }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 20px; margin-bottom: 20px; }
+    .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+    .tab-btn { padding: 6px 13px; border-radius: 8px; border: 1px solid var(--border); background: transparent; color: var(--muted); font-weight: 600; cursor: pointer; font-size: 0.85rem; }
+    .tab-btn.active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+    pre { margin: 0; padding: 14px 16px; border-radius: 10px; background: #111318; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.86rem; color: #e2e8f0; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin: 28px 0; }
+    .grid h3 { margin: 0 0 6px; font-size: 1rem; }
+    .grid p { margin: 0; font-size: 0.88rem; color: var(--muted); }
+    footer { margin-top: 44px; padding-top: 20px; border-top: 1px solid var(--border); font-size: 0.82rem; color: var(--muted); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+    footer a { color: var(--sky); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <header>
+      <div class="brand">
+        <picture>
+          <source srcset="assets/logo-mark-dark.png" media="(prefers-color-scheme: dark)">
+          <img src="assets/logo-mark-light.png" alt="PodMedia" width="32" height="32" style="display:block;">
+        </picture>
+        PodMedia <span class="pill">v1.0 MIT Open Source</span>
+      </div>
+      <nav>
+        <a href="https://github.com/semudu/podmedia">GitHub</a>
+        <a href="SMART_HOME.md">REST API (/api/v1)</a>
+        <a href="llms.txt">llms.txt</a>
+        <a href="https://github.com/semudu/podmedia/blob/main/AGENTS.md">AGENTS.md</a>
+        <a href="https://github.com/semudu/podmedia/blob/main/PRIVACY.md">Privacy</a>
+      </nav>
+    </header>
+
+    <h1>Your Personal Media Center.<br>Zero Cloud. Zero Telemetry.</h1>
+    <p class="lead">
+      Orchestrate <strong>Jellyfin</strong> (free &amp; open-source default) or <strong>Plex</strong> across <strong>Windows, macOS, and Linux</strong> with Podman or Docker. Keep external USB archive drives completely asleep when unused, manage everything through a 5-step onboarding wizard, or let AI agents install headlessly via CLI.
+    </p>
+
+    <div class="cta-row">
+      <a class="btn primary" href="https://github.com/semudu/podmedia">View on GitHub</a>
+      <a class="btn" href="https://github.com/semudu/podmedia/blob/main/README.tr.md">Türkçe Dokümantasyon</a>
+      <a class="btn" href="llms.txt">AI Agent Manifest (llms.txt)</a>
+    </div>
+
+    <section class="card">
+      <div class="tabs">
+        <button class="tab-btn active" onclick="showTab('win', this)">Windows (PowerShell)</button>
+        <button class="tab-btn" onclick="showTab('unix', this)">macOS / Linux (Bash)</button>
+        <button class="tab-btn" onclick="showTab('agent', this)">AI Agent / Headless CLI</button>
+      </div>
+      <pre id="cmd-win">irm https://raw.githubusercontent.com/semudu/podmedia/main/scripts/install.ps1 | iex</pre>
+      <pre id="cmd-unix" style="display:none;">curl -fsSL https://raw.githubusercontent.com/semudu/podmedia/main/scripts/install.sh | bash</pre>
+      <pre id="cmd-agent" style="display:none;">git clone https://github.com/semudu/podmedia.git && cd podmedia
+python3 setup.py --doctor --json
+python3 setup.py --non-interactive --server jellyfin --tz Europe/Istanbul --json</pre>
+    </section>
+
+    <section class="grid">
+      <article class="card">
+        <h3>5-Step Zero-Touch Wizard</h3>
+        <p>Checks Podman/Docker, configures Jellyfin or Plex Claim, detects external drives, wires optional modules, and captures browser timezone automatically.</p>
+      </article>
+      <article class="card">
+        <h3>External Drive Sleep (0 RPM)</h3>
+        <p>Tracks your registered USB archive drive safely via hardware serial and <code>.podmedia_disk_id</code>, unmounting and spinning down cleanly when stopped.</p>
+      </article>
+      <article class="card">
+        <h3>Automatic IP &amp; Tailscale Sync</h3>
+        <p>Switches seamlessly between Wi-Fi, Ethernet, and Tailscale while updating AllowedHosts, advertised player IPs, and webhooks.</p>
+      </article>
+      <article class="card">
+        <h3>AI-Agent &amp; Smart Home Ready</h3>
+        <p>Built-in <code>llms.txt</code>, <code>AGENTS.md</code>, <code>SKILL.md</code>, <code>--doctor --json</code>, and <code>/api/v1/schema</code> OpenAPI JSON on port 3000.</p>
+      </article>
+    </section>
+
+    <section class="card">
+      <strong>Local-First &amp; Compliance Notice:</strong> PodMedia defaults to a standalone personal media server (<code>enable_downloads=false</code>), collects zero analytics, ships no pre-configured trackers or copyrighted content, and respects upstream third-party licenses and trademarks (<a href="https://github.com/semudu/podmedia/blob/main/THIRD_PARTY_NOTICES.md">Third-Party Notices</a>).
+    </section>
+
+    <footer>
+      <span>PodMedia &middot; MIT License &middot; 100% Local-First</span>
+      <span><a href="https://github.com/semudu/podmedia/blob/main/SECURITY.md">Security</a> &middot; <a href="https://github.com/semudu/podmedia/blob/main/PRIVACY.md">Privacy</a></span>
+    </footer>
+  </main>
+  <script>
+    function showTab(id, btn) {
+      ['win', 'unix', 'agent'].forEach(function (k) {
+        document.getElementById('cmd-' + k).style.display = (k === id) ? 'block' : 'none';
+      });
+      document.querySelectorAll('.tab-btn').forEach(function (b) { b.classList.remove('active'); });
+      btn.classList.add('active');
+    }
+  </script>
+</body>
+</html>

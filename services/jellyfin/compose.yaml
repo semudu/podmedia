@@ -1,23 +1,23 @@
-version: "3.8"
+# PodMedia Compose Specification (Podman & Docker compatible; requires external network: media_center_net)
 
 networks:
   media_center_net:
     name: media_center_net
-    driver: bridge
+    external: true
 
 services:
   jellyfin:
     container_name: media_center_jellyfin
     hostname: ${JELLYFIN_HOSTNAME:-podmedia}
-    image: lscr.io/linuxserver/jellyfin:latest
+    image: ${JELLYFIN_IMAGE:-lscr.io/linuxserver/jellyfin:version-12.4ubu2604}
     environment:
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
       - TZ=${TZ:-UTC}
       - JELLYFIN_PublishedServerUrl=${JELLYFIN_PublishedServerUrl:-http://localhost:8096}
     volumes:
-      - ./config:/config:Z
-      - ${MEDIA_DIR:-../../media}:/media:Z
+      - ./config:/config:z
+      - ${MEDIA_DIR:-../../media}:/media:z
       - type: bind
         source: ${EXTERNAL_MEDIA_DIR:-../../media_external_stub}
         target: /media_external

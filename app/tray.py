@@ -2,6 +2,7 @@ import sys
 import os
 import json
 import time
+import locale
 import urllib.request
 import urllib.parse
 import webbrowser
@@ -10,14 +11,101 @@ from PIL import Image, ImageDraw
 import pystray
 
 import autostart
+import features
 import podman_manager
 
 
+def _detect_tray_lang():
+    """Detects OS UI language ('tr' or 'en') cleanly without deprecated locale warnings."""
+    try:
+        if os.name == "nt":
+            import ctypes
+            lang_id = ctypes.windll.kernel32.GetUserDefaultUILanguage()
+            # Turkish primary language ID = 0x1F (31)
+            if (lang_id & 0x3FF) == 0x1F:
+                return "tr"
+    except Exception:
+        pass
+    try:
+        for env_key in ("LC_ALL", "LC_MESSAGES", "LANG"):
+            val = os.environ.get(env_key, "").strip().lower()
+            if val.startswith("tr"):
+                return "tr"
+        loc = (locale.getlocale()[0] or "").lower()
+        if loc.startswith("tr") or "turkish" in loc:
+            return "tr"
+    except Exception:
+        pass
+    return "en"
+
+
+_TRAY_STRINGS = {
+    "tr": {
+        "open_app": "PodMedia Panelini Aç (:{port})",
+        "open_jellyfin": "Jellyfin Oynatıcıyı Aç",
+        "open_plex": "Plex Oynatıcıyı Aç",
+        "open_jellyseerr": "İstek Portalı (Jellyseerr)",
+        "open_aurral": "Müzik Keşfi (Aurral)",
+        "mode_video": "Film & Dizi (Sinema)",
+        "mode_downloads": "İndirme Otomasyonu",
+        "mode_music": "Müzik Arşivi",
+        "start_all": "Tüm Servisleri Başlat",
+        "stop_all": "Tüm Servisleri Durdur",
+        "disk_sleep": "Harici Diski Uyut (0 RPM)",
+        "disk_wake": "Harici Diski Uyandır",
+        "sync_trakt": "Watchlist Eşitle (Trakt)",
+        "autostart": "Sistem Açılışında Başlat",
+        "quit": "PodMedia'yı Kapat",
+    },
+    "en": {
+        "open_app": "Open PodMedia (:{port})",
+        "open_jellyfin": "Open Jellyfin Player",
+        "open_plex": "Open Plex Player",
+        "open_jellyseerr": "Open Requests (Jellyseerr)",
+        "open_aurral": "Open Music Discovery (Aurral)",
+        "mode_video": "Video & Cinema",
+        "mode_downloads": "Download Automation",
+        "mode_music": "Music Archive",
+        "start_all": "Start All Services",
+        "stop_all": "Stop All Services",
+        "disk_sleep": "Sleep External Disk (0 RPM)",
+        "disk_wake": "Wake External Disk",
+        "sync_trakt": "Sync Watchlist (Trakt)",
+        "autostart": "Start on System Boot",
+        "quit": "Quit PodMedia",
+    },
+}
+
+
+def _is_system_taskbar_dark():
+    """Returns True when the Windows taskbar uses a dark background (SystemUsesLightTheme == 0)."""
+    if os.name == "nt":
+        try:
+            import winreg
+            key = winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                0,
+                winreg.KEY_READ,
+            )
+            val, _ = winreg.QueryValueEx(key, "SystemUsesLightTheme")
+            winreg.CloseKey(key)
+            return int(val) == 0
+        except Exception:
+            return True
+    return False
+
+
 def create_tray_icon():
-    """Loads the PodMedia brand icon for the system tray (with Pillow fallback)."""
+    """Loads the transparent, full-scale PodMedia mark matching taskbar theme (with transparent fallback)."""
     base_dir = os.path.dirname(os.path.abspath(__file__))
-    for fname in ("apple-touch-icon.png", "favicon.ico"):
-        icon_path = os.path.join(base_dir, fname)
+    candidates = (
+        ("web/logo-mark-dark.png", "favicon.ico", "web/logo-mark-light.png")
+        if _is_system_taskbar_dark()
+        else ("web/logo-mark-light.png", "favicon.ico", "web/logo-mark-dark.png")
+    )
+    for rel in candidates:
+        icon_path = os.path.join(base_dir, *rel.split("/"))
         if os.path.exists(icon_path):
             try:
                 resampling = getattr(Image, "Resampling", Image).LANCZOS
@@ -26,13 +114,12 @@ def create_tray_icon():
             except Exception:
                 pass
 
-    # Fallback generated icon if image assets are unavailable
+    # Transparent full-scale fallback Play mark (no white background box)
     width = 64
     height = 64
     image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
-    draw.rounded_rectangle((2, 2, 62, 62), radius=15, fill=(79, 70, 229, 255))
-    draw.polygon([(26, 20), (26, 44), (44, 32)], fill=(255, 255, 255, 255))
+    draw.polygon([(12, 8), (12, 56), (54, 32)], fill=(37, 99, 235, 255))
     return image
 
 
@@ -42,32 +129,67 @@ class PodMediaTrayApp:
         self.on_quit_callback = on_quit_callback
         self.icon = None
         self._stop_poller = False
+        self.lang = _detect_tray_lang()
+        initial_feats = {}
+        try:
+            initial_feats = features.get_features() or {}
+        except Exception:
+            initial_feats = {}
+        saved_disk = False
+        try:
+            from disk_manager import disk_manager
+            saved_disk = bool(disk_manager.get_saved_disk_letter() or disk_manager.get_active_disk())
+        except Exception:
+            saved_disk = False
+
         self._state = {
             "groups": {"video": False, "downloads": False, "music": False},
             "containers": {},
-            "features": {},
+            "features": initial_feats,
             "is_busy": False,
             "trakt_configured": podman_manager.is_plextraktsync_configured(),
+            "external_disk": {"connected": False},
+            "has_registered_disk": saved_disk,
         }
 
-    def _media_server(self):
-        return (self._state.get("features") or {}).get("media_server", "plex")
+    def _tr(self, key):
+        lang_map = _TRAY_STRINGS.get(self.lang, _TRAY_STRINGS["en"])
+        return lang_map.get(key) or _TRAY_STRINGS["en"].get(key) or key
 
-    def _is_feat(self, key, default=True):
+    def _media_server(self):
+        return (self._state.get("features") or {}).get("media_server", "jellyfin")
+
+    def _is_feat(self, key, default=False):
         feats = self._state.get("features") or {}
         return bool(feats.get(key, default))
+
+    def _multi_mode_enabled(self):
+        modes = (self._state.get("features") or {}).get("enabled_modes")
+        if isinstance(modes, list):
+            return len(modes) > 1
+        return self._is_feat("enable_downloads", False) or self._is_feat("enable_music", False)
 
     def _refresh_state_once(self):
         try:
             req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/status")
             with urllib.request.urlopen(req, timeout=2.5) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
+            ext_disk = data.get("external_disk") or {"connected": False}
+            has_reg = bool(ext_disk.get("connected") or ext_disk.get("drive_letter"))
+            if not has_reg:
+                try:
+                    from disk_manager import disk_manager
+                    has_reg = bool(disk_manager.get_saved_disk_letter())
+                except Exception:
+                    pass
             new_state = {
                 "groups": data.get("groups") or {"video": False, "downloads": False, "music": False},
                 "containers": data.get("containers") or {},
-                "features": data.get("features") or {},
+                "features": data.get("features") or self._state.get("features") or {},
                 "is_busy": bool(data.get("is_busy", False)),
                 "trakt_configured": bool(data.get("trakt_configured", False)),
+                "external_disk": ext_disk,
+                "has_registered_disk": has_reg,
             }
             changed = (new_state != self._state)
             self._state = new_state
@@ -80,7 +202,6 @@ class PodMediaTrayApp:
             pass
 
     def _state_poll_loop(self):
-        # Initial fast read after HTTP server starts
         time.sleep(1.0)
         while not self._stop_poller:
             self._refresh_state_once()
@@ -97,11 +218,22 @@ class PodMediaTrayApp:
                 qs = urllib.parse.urlencode({"action": action, "target": target})
                 req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/stream?{qs}")
                 with urllib.request.urlopen(req, timeout=180) as resp:
-                    # Drain SSE stream until the action completes
                     while resp.read(4096):
                         pass
             except Exception as e:
                 print(f"[Tray] Action '{action}' ({target}) notice:", e)
+            finally:
+                self._refresh_state_once()
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _run_post_or_get(self, path):
+        def _worker():
+            try:
+                req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", method="POST")
+                urllib.request.urlopen(req, timeout=30).close()
+            except Exception as e:
+                print(f"[Tray] Request '{path}' notice:", e)
             finally:
                 self._refresh_state_once()
 
@@ -119,8 +251,11 @@ class PodMediaTrayApp:
     def open_plex(self, icon=None, item=None):
         self.open_player(icon, item)
 
+    def open_jellyseerr(self, icon=None, item=None):
+        webbrowser.open("http://localhost:5055")
+
     def open_aurral(self, icon=None, item=None):
-        webbrowser.open("http://127.0.0.1:3001")
+        webbrowser.open("http://localhost:3001")
 
     def toggle_mode(self, mode):
         def _handler(icon=None, item=None):
@@ -132,6 +267,10 @@ class PodMediaTrayApp:
 
     def stop_all_services(self, icon=None, item=None):
         self._run_api_action("stop-all")
+
+    def toggle_disk_power(self, icon=None, item=None):
+        ext_connected = bool((self._state.get("external_disk") or {}).get("connected"))
+        self._run_post_or_get("/api/v1/disk/sleep" if ext_connected else "/api/v1/disk/wake")
 
     def sync_trakt_watchlist(self, icon=None, item=None):
         def _worker():
@@ -149,6 +288,19 @@ class PodMediaTrayApp:
         autostart.set_autostart(not currently_enabled)
         icon.update_menu()
 
+    def stop(self):
+        """Stops poller and removes taskbar/dock tray icon cleanly before exit."""
+        self._stop_poller = True
+        if self.icon is not None:
+            try:
+                self.icon.visible = False
+            except Exception:
+                pass
+            try:
+                self.icon.stop()
+            except Exception:
+                pass
+
     def quit_app(self, icon, item):
         print("[!] Quitting PodMedia: Stopping all running containers & releasing external disk...")
         self._stop_poller = True
@@ -161,20 +313,33 @@ class PodMediaTrayApp:
         podman_manager.remove_state_file()
         if self.on_quit_callback:
             self.on_quit_callback()
-        icon.stop()
+        self.stop()
         os._exit(0)
 
     def build_menu(self):
         def _player_label(item):
-            return "Open Jellyfin Player" if self._media_server() == "jellyfin" else "Open Plex Player"
+            return self._tr("open_jellyfin") if self._media_server() == "jellyfin" else self._tr("open_plex")
 
         def _player_running(item):
             cname = "media_center_jellyfin" if self._media_server() == "jellyfin" else "media_center_plex"
             return bool(self._state["containers"].get(cname, False))
 
+        def _disk_label(item):
+            ext_connected = bool((self._state.get("external_disk") or {}).get("connected"))
+            return self._tr("disk_sleep") if ext_connected else self._tr("disk_wake")
+
+        def _disk_enabled(item):
+            if self._state["is_busy"]:
+                return False
+            ext_connected = bool((self._state.get("external_disk") or {}).get("connected"))
+            if ext_connected:
+                groups = self._state.get("groups") or {}
+                return not (groups.get("video") or groups.get("downloads"))
+            return True
+
         return pystray.Menu(
             pystray.MenuItem(
-                f"Open PodMedia (:{self.port})",
+                self._tr("open_app").format(port=self.port),
                 self.open_app,
                 default=True,
             ),
@@ -184,57 +349,71 @@ class PodMediaTrayApp:
                 enabled=_player_running,
             ),
             pystray.MenuItem(
-                "Open Music Discovery (Aurral)",
+                self._tr("open_jellyseerr"),
+                self.open_jellyseerr,
+                enabled=lambda item: bool(self._state["containers"].get("media_center_jellyseerr", False)),
+                visible=lambda item: self._is_feat("enable_jellyseerr", False),
+            ),
+            pystray.MenuItem(
+                self._tr("open_aurral"),
                 self.open_aurral,
                 enabled=lambda item: bool(self._state["containers"].get("media_center_aurral", False)),
-                visible=lambda item: self._is_feat("enable_music", True),
+                visible=lambda item: self._is_feat("enable_music", False),
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
-                "Video & Cinema",
+                self._tr("mode_video"),
                 self.toggle_mode("video"),
                 checked=lambda item: bool(self._state["groups"].get("video", False)),
                 enabled=lambda item: not self._state["is_busy"],
             ),
             pystray.MenuItem(
-                "Library & Downloads",
+                self._tr("mode_downloads"),
                 self.toggle_mode("downloads"),
                 checked=lambda item: bool(self._state["groups"].get("downloads", False)),
                 enabled=lambda item: not self._state["is_busy"],
-                visible=lambda item: self._is_feat("enable_downloads", True),
+                visible=lambda item: self._is_feat("enable_downloads", False),
             ),
             pystray.MenuItem(
-                "Music Library",
+                self._tr("mode_music"),
                 self.toggle_mode("music"),
                 checked=lambda item: bool(self._state["groups"].get("music", False)),
                 enabled=lambda item: not self._state["is_busy"],
-                visible=lambda item: self._is_feat("enable_music", True),
+                visible=lambda item: self._is_feat("enable_music", False),
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
-                "Start All Services",
+                self._tr("start_all"),
                 self.start_all_services,
                 enabled=lambda item: not self._state["is_busy"],
+                visible=lambda item: self._multi_mode_enabled(),
             ),
             pystray.MenuItem(
-                "Stop All Services",
+                self._tr("stop_all"),
                 self.stop_all_services,
                 enabled=lambda item: not self._state["is_busy"],
+                visible=lambda item: self._multi_mode_enabled(),
             ),
             pystray.MenuItem(
-                "Sync Watchlist (Trakt)",
+                _disk_label,
+                self.toggle_disk_power,
+                enabled=_disk_enabled,
+                visible=lambda item: bool(self._state.get("has_registered_disk")),
+            ),
+            pystray.MenuItem(
+                self._tr("sync_trakt"),
                 self.sync_trakt_watchlist,
                 visible=lambda item: (self._media_server() == "plex") and bool(self._state.get("trakt_configured", False)),
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
-                "Start on System Boot",
+                self._tr("autostart"),
                 self.toggle_autostart,
                 checked=lambda item: autostart.is_autostart_enabled(),
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
-                "Quit PodMedia",
+                self._tr("quit"),
                 self.quit_app,
             ),
         )

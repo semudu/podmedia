@@ -5,17 +5,22 @@ import platform
 APP_NAME = "PodMedia"
 
 def get_executable_command():
-    """Returns the python executable command for background launch."""
+    """Returns the executable command for background launch (supports PyInstaller frozen bundles & source)."""
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}" --daemon'
+
     base_dir = os.path.dirname(os.path.abspath(__file__))
     app_py = os.path.join(base_dir, "app.py")
-    
+
     # Use pythonw.exe on Windows if available to hide console window
     python_exe = sys.executable
     if platform.system() == "Windows" and python_exe.endswith("python.exe"):
         pythonw = os.path.join(os.path.dirname(python_exe), "pythonw.exe")
         if os.path.exists(pythonw):
             python_exe = pythonw
-            
+
+    if platform.system() == "Windows":
+        return f'"{python_exe}" "{app_py}" --daemon'
     return f'"{python_exe}" "{app_py}"'
 
 def is_autostart_enabled():
@@ -68,6 +73,11 @@ def set_autostart(enable=True):
 
     elif system == "Darwin": # macOS
         plist_path = os.path.expanduser("~/Library/LaunchAgents/com.podmedia.app.plist")
+        project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if getattr(sys, "frozen", False):
+            prog_args = f"        <string>{sys.executable}</string>\n        <string>--daemon</string>"
+        else:
+            prog_args = f"        <string>{sys.executable}</string>\n        <string>{os.path.join(os.path.dirname(os.path.abspath(__file__)), 'app.py')}</string>"
         if enable:
             content = f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -75,10 +85,11 @@ def set_autostart(enable=True):
 <dict>
     <key>Label</key>
     <string>com.podmedia.app</string>
+    <key>WorkingDirectory</key>
+    <string>{project_root}</string>
     <key>ProgramArguments</key>
     <array>
-        <string>{sys.executable}</string>
-        <string>{os.path.join(os.path.dirname(os.path.abspath(__file__)), 'app.py')}</string>
+{prog_args}
     </array>
     <key>RunAtLoad</key>
     <true/>

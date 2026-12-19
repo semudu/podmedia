@@ -1,0 +1,63 @@
+name: Update Verified Container Versions
+
+on:
+  schedule:
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-versions:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Discover & smoke-test updated container images
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python scripts/sync_verified_versions.py --smoke-test --sync-compose
+
+      - name: Check for verified updates
+        id: diff
+        run: |
+          if [ -n "$(git status --porcelain versions.json services/)" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Validate compose manifests
+        if: steps.diff.outputs.changed == 'true'
+        run: |
+          for f in services/plex/compose.yaml services/jellyfin/compose.yaml services/tools/compose.yaml services/tools/vpn/compose.yaml; do
+            docker compose -f "$f" config > /dev/null
+          done
+
+      - name: Run full verification suite before direct merge
+        if: steps.diff.outputs.changed == 'true'
+        run: |
+          python -m py_compile setup.py app/*.py app/providers/*.py tests/*.py scripts/sync_verified_versions.py
+          node --check app/web/v1_extensions.js
+          python -m unittest discover -s tests -v
+
+      - name: Commit & push verified baseline directly to main
+        if: steps.diff.outputs.changed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add versions.json services/plex/compose.yaml services/jellyfin/compose.yaml services/tools/compose.yaml services/tools/vpn/compose.yaml
+          git commit -m "chore(versions): update verified container versions"
+          git push origin HEAD:main

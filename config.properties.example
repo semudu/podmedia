@@ -15,7 +15,7 @@ network = media_center_net
 [features]
 # Media server backend: jellyfin (free & open-source default) | plex
 media_server = jellyfin
-enable_downloads = true
+enable_downloads = false
 enable_music = false
 enable_bazarr = false
 enable_vpn = false
@@ -24,7 +24,6 @@ onboarding_completed = false
 
 [automation]
 watchlist_sync_minutes = 5
-auto_update_enabled = true
 watched_media_action = keep
 disk_wake_policy = media_only
 # When true, PodMedia exits completely once all modes stop (0 MB footprint).

@@ -15,7 +15,7 @@
 *.conf
 *.yml
 *.yaml
-!services/**/podman-compose.yml
+!services/**/compose.yaml
 !.github/workflows/*.yml
 
 # Local environment, runtime state/PIDs & properties files
@@ -32,6 +32,8 @@ media_external_stub/
 # Dynamically generated OS Launchers & Stoppers (under scripts/)
 /scripts/*.bat
 /scripts/*.sh
+!/scripts/install.sh
+!/scripts/install.ps1
 start.bat
 start.sh
 start_*.bat

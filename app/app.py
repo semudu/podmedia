@@ -29,6 +29,18 @@ from disk_manager import disk_manager
 
 PORT = podman_manager.PORT
 is_busy = False
+_active_tray = None
+
+
+def _stop_tray_cleanly():
+    """Stops pystray cleanly before process exit to avoid orphan taskbar tray icons on Windows."""
+    global _active_tray
+    if _active_tray is not None:
+        try:
+            _active_tray.stop()
+        except Exception:
+            pass
+        _active_tray = None
 
 
 def get_action_generator(action, target):
@@ -93,6 +105,23 @@ def get_action_generator(action, target):
             return podman_manager.stop_single_app(app)
         else:
             return podman_manager.start_single_app(app)
+
+    elif action == 'update-image':
+        import image_manager
+        raw = str(target or '').strip()
+        if ':' in raw:
+            svc, tag = raw.split(':', 1)
+        else:
+            svc, tag = raw, 'verified'
+        return image_manager.update_service_image_gen(svc, target_tag=tag or 'verified')
+
+    elif action == 'update-all-images':
+        import image_manager
+        return image_manager.update_all_available_gen(enabled_only=True)
+
+    elif action == 'rollback-image':
+        import image_manager
+        return image_manager.rollback_service_image_gen(target)
 
     else:
         def empty_gen():
@@ -200,6 +229,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
                 podman_manager.stop_all_containers_sync(power_down=True)
+                _stop_tray_cleanly()
                 os._exit(0)
             elif should_exit:
                 print("[i] All modes & containers stopped (idle_exit=false) — disk asleep, tray/API standing by for remote wake.")
@@ -231,6 +261,33 @@ class AppHandler(BaseHTTPRequestHandler):
                 "features": features.get_features(),
                 "runtime": container_runtime.get_runtime_info(),
                 "network": network_watchdog.get_network_summary(),
+            })
+            return
+
+        if path == '/api/v1/schema':
+            self.send_json({
+                "openapi": "3.0.3",
+                "info": {
+                    "title": "PodMedia Local Control & Provisioning API",
+                    "version": "1.0.0",
+                    "description": "Zero-telemetry local-first API for controlling media modes, external disk sleep/wake, onboarding, and diagnostics.",
+                },
+                "paths": {
+                    "/api/v1/status": {"get": {"summary": "Runtime, containers, mode states, active features, and external disk state"}},
+                    "/api/v1/capabilities": {"get": {"summary": "Active feature flags, container engine details, and network summary"}},
+                    "/api/v1/schema": {"get": {"summary": "Machine-readable OpenAPI schema"}},
+                    "/api/v1/modes/{mode}/{action}": {"get": {"summary": "Inspect/start/stop a mode (video | downloads | music; action: status | start | stop)"}, "post": {"summary": "Same mode control via POST"}},
+                    "/api/v1/disk/sleep": {"get": {"summary": "Safely unmount and spin down registered external archive drive"}, "post": {"summary": "Same disk sleep action via POST"}},
+                    "/api/v1/disk/wake": {"get": {"summary": "Wake registered external drive"}, "post": {"summary": "Same disk wake action via POST"}},
+                    "/api/v1/disk/transfer": {"get": {"summary": "Transfer completed movies/series from local disk to external drive"}, "post": {"summary": "Same transfer action via POST"}},
+                    "/api/v1/system/stop": {"get": {"summary": "Stop all active containers cleanly and sleep external drive"}, "post": {"summary": "Same stop-all action via POST"}},
+                    "/api/images/status": {"get": {"summary": "Per-service pinned release baseline vs active/overridden container image versions"}},
+                    "/api/images/update": {"post": {"summary": "Safely update a single service image (pulls first, preserves disk/VPN state)"}},
+                    "/api/images/rollback": {"post": {"summary": "Roll a service back to PodMedia's pinned release baseline"}},
+                    "/api/onboarding/preflight": {"get": {"summary": "Non-secret OS/runtime/disk/network diagnostics and attached drive list"}},
+                    "/api/onboarding/start-runtime": {"post": {"summary": "Start Podman machine / user socket if offline"}},
+                    "/api/onboarding/complete": {"post": {"summary": "Save onboarding choices, initialize configs/keys, and sync network"}},
+                },
             })
             return
 
@@ -543,14 +600,29 @@ class AppHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 self.send_json({"status": "error", "message": str(e)}, 500)
 
-        elif path == '/api/updates/status':
-            import auto_updater
-            self.send_json(auto_updater.auto_updater.get_status())
+        elif path == '/api/images/status':
+            try:
+                import image_manager
+                query = urllib.parse.parse_qs(parsed.query)
+                force = query.get('force', ['0'])[0] == '1'
+                check_remote = query.get('check_remote', ['0'])[0] == '1'
+                summary = image_manager.get_catalog_summary(force=force, check_remote=check_remote)
+                self.send_json({"status": "ok", **summary})
+            except Exception as e:
+                self.send_json({"status": "error", "message": str(e)}, 500)
 
-        elif path == '/api/updates/check':
-            import auto_updater
-            res = auto_updater.auto_updater.check_and_update_running()
-            self.send_json(res)
+        elif path == '/api/onboarding/preflight':
+            try:
+                import bootstrapper
+                from disk_manager import disk_manager
+                rep = bootstrapper.run_doctor()
+                try:
+                    rep["available_drives"] = disk_manager.list_available_drives()
+                except Exception:
+                    rep["available_drives"] = []
+                self.send_json(rep)
+            except Exception as e:
+                self.send_json({"status": "error", "message": str(e)}, 500)
 
         elif path in ('/api/autostart/video', '/api/autostart/plex', '/api/autostart/downloads', '/api/autostart/music'):
             mode = podman_manager.normalize_mode(path.rsplit('/', 1)[-1])
@@ -580,6 +652,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
                 podman_manager.stop_all_containers_sync(power_down=True)
+                _stop_tray_cleanly()
                 os._exit(0)
             threading.Thread(target=_async_quit, daemon=True).start()
 
@@ -654,23 +727,33 @@ class AppHandler(BaseHTTPRequestHandler):
                 self.send_json({"status": "ok", "features": updated})
             except Exception as e:
                 self.send_json({"status": "error", "message": str(e)}, 400)
+        elif path == '/api/onboarding/start-runtime':
+            try:
+                import subprocess
+                import container_runtime
+                rt = container_runtime.get_runtime_info(force=True)
+                if rt.get("is_podman") and not container_runtime.is_machine_running():
+                    kw = podman_manager.subproc_kwargs()
+                    if os.name == 'nt':
+                        subprocess.run(["podman", "machine", "start"], capture_output=True, text=True, timeout=60, **kw)
+                    elif sys.platform == 'darwin':
+                        subprocess.run(["podman", "machine", "start"], capture_output=True, text=True, timeout=60)
+                    else:
+                        subprocess.run(["systemctl", "--user", "start", "podman.socket"], capture_output=True, text=True, timeout=15)
+                container_runtime.clear_runtime_cache()
+                rt_after = container_runtime.get_runtime_info(force=True)
+                self.send_json({"status": "ok", "runtime": rt_after, "machine_running": container_runtime.is_machine_running()})
+            except Exception as e:
+                self.send_json({"status": "error", "message": str(e)}, 500)
+
         elif path == '/api/onboarding/complete':
             try:
                 payload = self._read_json_body()
-                payload["onboarding_completed"] = True
-                import features
                 import bootstrapper
-                import network_watchdog
-                updated = features.save_features(payload)
-                if updated.get("media_server") == "jellyfin":
-                    jf_user = str(payload.get("jellyfin_username", "") or "").strip() or "admin"
-                    jf_pass = str(payload.get("jellyfin_password", "") or "").strip() or "podmedia"
-                    bootstrapper._save_jellyfin_config({"username": jf_user, "password": jf_pass})
-                bootstrapper.ensure_random_api_keys()
-                network_watchdog.sync_network_configuration()
+                res = bootstrapper.apply_onboarding_config(payload)
                 import hub_api
                 hub_api._summary_cache["ts"] = 0
-                self.send_json({"status": "ok", "features": updated})
+                self.send_json(res)
             except Exception as e:
                 self.send_json({"status": "error", "message": str(e)}, 400)
         elif path == '/api/network/sync':
@@ -681,6 +764,31 @@ class AppHandler(BaseHTTPRequestHandler):
                 self.send_json(network_watchdog.sync_network_configuration(include_tailscale=inc_ts))
             except Exception as e:
                 self.send_json({"status": "error", "message": str(e)}, 500)
+        elif path in ('/api/images/update', '/api/images/rollback'):
+            global is_busy
+            if is_busy:
+                self.send_json({"status": "error", "message": "System is currently processing another operation."}, 429)
+                return
+            try:
+                payload = self._read_json_body()
+                svc = (payload.get("service") or "").strip().lower()
+                if not svc:
+                    self.send_json({"status": "error", "message": "Missing parameter: service"}, 400)
+                    return
+                import image_manager
+                is_busy = True
+                try:
+                    if path == '/api/images/rollback':
+                        res = image_manager.rollback_service_image(svc)
+                    else:
+                        tag = (payload.get("tag") or "verified").strip() or "verified"
+                        res = image_manager.update_service_image(svc, target_tag=tag)
+                finally:
+                    is_busy = False
+                code = 200 if res.get("status") == "ok" else 400
+                self.send_json(res, status=code)
+            except Exception as e:
+                self.send_json({"status": "error", "message": str(e)}, 400)
         elif path == '/api/bootstrap/run':
             try:
                 import bootstrapper
@@ -704,6 +812,7 @@ class AppHandler(BaseHTTPRequestHandler):
                     subprocess.Popen([sys.executable, app_script], **kwargs)
                 except Exception as e:
                     print("Self-restart error:", e)
+                _stop_tray_cleanly()
                 os._exit(0)
             threading.Thread(target=_async_restart_web, daemon=True).start()
         else:
@@ -768,6 +877,12 @@ def run():
                 except Exception:
                     pass
         os._exit(0)
+
+    try:
+        import bootstrapper
+        bootstrapper.initialize_workspace()
+    except Exception:
+        pass
 
     start_modes = _parse_start_modes_from_argv()
     is_daemon = ('--daemon' in sys.argv)
@@ -866,11 +981,11 @@ def run():
     media_dir = os.path.abspath(os.path.join(podman_manager.project_root, podman_manager.MEDIA_DIR)) if not os.path.isabs(podman_manager.MEDIA_DIR) else podman_manager.MEDIA_DIR
     media_watcher.start_media_watcher(media_dir)
 
-    import auto_updater
-    auto_updater.start_auto_updater()
-
     import network_watchdog
     network_watchdog.start_network_watchdog()
+
+    import image_manager
+    image_manager.start_catalog_checker()
 
     print("==================================================")
     print(f" PodMedia running at http://localhost:{PORT}")
@@ -878,8 +993,9 @@ def run():
 
     try:
         import tray
-        app_tray = tray.PodMediaTrayApp(PORT, on_quit_callback=lambda: httpd.shutdown())
-        app_tray.run()
+        global _active_tray
+        _active_tray = tray.PodMediaTrayApp(PORT, on_quit_callback=lambda: httpd.shutdown())
+        _active_tray.run()
     except Exception as e:
         print("Running in headless console mode (System Tray disabled):", e)
         server_thread.join()

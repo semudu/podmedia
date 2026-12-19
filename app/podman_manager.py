@@ -318,6 +318,12 @@ def run_command_generator(cmd, cwd=None, force_stub=False):
     yield f"$ {cmd}\n"
     try:
         env = os.environ.copy()
+        try:
+            import image_manager
+            for k, v in image_manager.get_compose_image_env().items():
+                env.setdefault(k, v)
+        except Exception:
+            pass
         env['MEDIA_DIR'] = resolve_compose_path(MEDIA_DIR, cwd)
         env['DOWNLOADS_DIR'] = resolve_compose_path(DOWNLOADS_DIR, cwd)
         if 'TZ' not in env:
@@ -523,18 +529,27 @@ def ensure_external_mounts(use_external_disk=True, target_containers=None):
                             yield f"[+] Mounting external disk ({letter.upper()}:) into Podman VM...\n"
                             mount_cmd = f"sudo umount -l /mnt/{letter} 2>/dev/null; sudo mkdir -p /mnt/{letter} && sudo mount -t drvfs '{letter.upper()}:\\' /mnt/{letter}"
                             subprocess.run(['podman', 'machine', 'ssh', mount_cmd], capture_output=True, text=True, **subproc_kwargs())
-                expected_mount_token = f"/mnt/{letter}/media" if os.name == 'nt' else os.path.join(letter, "media")
+                if os.name == 'nt':
+                    expected_mount_tokens = (
+                        f"/mnt/{letter}/media",
+                        f"/host_mnt/{letter}/media",
+                        f"{letter}:/media",
+                        f"{letter}:\\media",
+                    )
+                else:
+                    expected_mount_tokens = (os.path.join(letter, "media"),)
             else:
                 yield "[i] No external disk attached — running in local storage mode.\n"
-                expected_mount_token = "media_external_stub"
+                expected_mount_tokens = ("media_external_stub",)
         else:
             yield "[i] Using disk-free stub mount (external HDD remains asleep for Music/Plexamp).\n"
-            expected_mount_token = "media_external_stub"
+            expected_mount_tokens = ("media_external_stub",)
 
         check_list = (set(target_containers) & EXTERNAL_DISK_CONTAINERS) if target_containers is not None else EXTERNAL_DISK_CONTAINERS
         for cname in check_list:
             mounts_str = container_runtime.inspect_format(cname, '{{range .Mounts}}{{.Source}} {{end}}')
-            if mounts_str and expected_mount_token not in mounts_str:
+            mounts_norm = mounts_str.lower() if os.name == 'nt' else mounts_str
+            if mounts_str and not any(tok in mounts_norm for tok in expected_mount_tokens):
                 yield f"[i] Updating storage mount binding for {cname}...\n"
                 container_runtime.remove_container(cname, force=True)
     except Exception as e:
@@ -590,7 +605,7 @@ def reconcile_modes(active_modes):
         mode_note = "disk-free stub mode for Plexamp" if force_stub else "external archive mode"
         yield f"[+] Starting Plex Media Server ({mode_note})...\n"
         plex_dir = os.path.join(services_dir, 'plex')
-        for log in run_command_generator(container_runtime.compose_up_cmd('plex'), cwd=plex_dir, force_stub=force_stub):
+        for log in run_command_generator(container_runtime.compose_up_cmd('plex', cwd=plex_dir), cwd=plex_dir, force_stub=force_stub):
             yield log
         if not force_stub:
             try:
@@ -604,7 +619,7 @@ def reconcile_modes(active_modes):
         mode_note = "disk-free stub mode for Music" if force_stub else "external archive mode"
         yield f"[+] Starting Jellyfin Media Server ({mode_note})...\n"
         jf_dir = os.path.join(services_dir, 'jellyfin')
-        for log in run_command_generator(container_runtime.compose_up_cmd('jellyfin'), cwd=jf_dir, force_stub=force_stub):
+        for log in run_command_generator(container_runtime.compose_up_cmd('jellyfin', cwd=jf_dir), cwd=jf_dir, force_stub=force_stub):
             yield log
         yield "[+] Auto-provisioning Jellyfin account & media libraries (zero-touch)...\n"
         try:
@@ -638,7 +653,7 @@ def reconcile_modes(active_modes):
             yield "[!] VPN etkin fakat services/tools/vpn/.env içinde WireGuard/OpenVPN bilgileri henüz tanımlanmamış!\n"
         yield "[+] Starting Gluetun VPN sidecar...\n"
         vpn_dir = os.path.join(services_dir, 'tools', 'vpn')
-        for log in run_command_generator(container_runtime.compose_up_cmd('gluetun'), cwd=vpn_dir, force_stub=force_stub):
+        for log in run_command_generator(container_runtime.compose_up_cmd('gluetun', cwd=vpn_dir), cwd=vpn_dir, force_stub=force_stub):
             yield log
         time.sleep(2)
 
@@ -660,14 +675,14 @@ def reconcile_modes(active_modes):
     if use_vpn_for_qbit and 'media_center_qbittorrent' in target_containers and not running_now.get('media_center_qbittorrent', False):
         yield "[+] Starting qBittorrent inside Gluetun VPN network namespace...\n"
         vpn_dir = os.path.join(services_dir, 'tools', 'vpn')
-        for log in run_command_generator(container_runtime.compose_up_cmd('qbittorrent'), cwd=vpn_dir, force_stub=force_stub):
+        for log in run_command_generator(container_runtime.compose_up_cmd('qbittorrent', cwd=vpn_dir), cwd=vpn_dir, force_stub=force_stub):
             yield log
 
     if tools_to_start:
         tools_str = " ".join(tools_to_start)
         yield f"[+] Starting tools: {tools_str}...\n"
         tools_dir = os.path.join(services_dir, 'tools')
-        for log in run_command_generator(container_runtime.compose_up_cmd(tools_to_start), cwd=tools_dir, force_stub=force_stub):
+        for log in run_command_generator(container_runtime.compose_up_cmd(tools_to_start, cwd=tools_dir), cwd=tools_dir, force_stub=force_stub):
             yield log
         bs_targets = set(tools_to_start) | ({'qbittorrent'} if use_vpn_for_qbit else set())
         if bs_targets & {'radarr', 'sonarr', 'prowlarr', 'bazarr', 'jellyseerr'}:
@@ -855,14 +870,14 @@ def start_single_app(app_name):
             folder = os.path.join('tools', 'vpn')
         yield f"[+] Starting '{app_name.upper()}' service...\n"
         work_dir = os.path.join(project_root, 'services', folder)
-        for log in run_command_generator(container_runtime.compose_up_cmd(service), cwd=work_dir):
+        for log in run_command_generator(container_runtime.compose_up_cmd(service, cwd=work_dir), cwd=work_dir):
             yield log
         if app_name in ('plex', 'jellyfin'):
             write_mode_state_file('video')
             if app_name == 'plex' and is_plextraktsync_configured():
                 yield "[+] Starting PlexTraktSync companion service...\n"
                 tools_dir = os.path.join(project_root, 'services', 'tools')
-                for log in run_command_generator(container_runtime.compose_up_cmd('plextraktsync'), cwd=tools_dir):
+                for log in run_command_generator(container_runtime.compose_up_cmd('plextraktsync', cwd=tools_dir), cwd=tools_dir):
                     yield log
             if app_name == 'plex':
                 try:
@@ -889,6 +904,12 @@ def start_single_app(app_name):
         elif app_name in ('radarr', 'sonarr', 'bazarr', 'prowlarr', 'jellyseerr'):
             try:
                 import bootstrapper
+                if app_name == 'bazarr':
+                    yield "[*] Bazarr web arayüzü hazırlanıyor (ilk açılış ~30 sn sürebilir)...\n"
+                    bootstrapper._wait_for_http("http://127.0.0.1:6767/", max_wait=45)
+                elif app_name == 'jellyseerr':
+                    yield "[*] Jellyseerr web arayüzü hazırlanıyor...\n"
+                    bootstrapper._wait_for_http("http://127.0.0.1:5055/api/v1/status", max_wait=30)
                 bootstrapper.run_auto_bootstrap(async_mode=True, targets={app_name}, wait_seconds=40)
             except Exception:
                 pass

@@ -4,16 +4,16 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>PodMedia</title>
-    <meta name="theme-color" content="#4f46e5">
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-    <link rel="icon" type="image/png" sizes="180x180" href="/apple-touch-icon.png">
-    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
-    <link rel="shortcut icon" href="/favicon.ico">
+    <meta name="theme-color" id="meta-theme-color" content="#f7f9fc">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=1.2.1">
+    <link rel="icon" type="image/png" sizes="512x512" href="/web/logo-mark-light.png?v=1.2.1">
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=1.2.1">
+    <link rel="shortcut icon" href="/favicon.ico?v=1.2.1">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/web/base.css?v=1.0.3">
-    <link rel="stylesheet" href="/web/v1_extensions.css?v=1.0.3">
+    <link rel="stylesheet" href="/web/base.css?v=1.2.1">
+    <link rel="stylesheet" href="/web/v1_extensions.css?v=1.2.1">
 </head>
 <body>
 
@@ -21,7 +21,10 @@
     <header class="app-header">
         <div class="brand-group">
             <div class="brand">
-                <div class="brand-logo"><img src="/favicon.svg" alt="PodMedia"></div>
+                <div class="brand-logo">
+                    <img class="logo-light" src="/web/logo-mark-light.png?v=1.2.1" alt="PodMedia">
+                    <img class="logo-dark" src="/web/logo-mark-dark.png?v=1.2.1" alt="PodMedia">
+                </div>
                 <h1>PodMedia <span class="brand-ver">v1.0</span></h1>
             </div>
             <nav class="nav-tabs" role="tablist">
@@ -220,7 +223,7 @@
                     <span data-i18n="adminSystemTitle">Sistem & Disk Yönetimi</span>
                 </div>
                 <div class="tools-strip">
-                    <button class="btn btn-sm" id="update-badge" onclick="checkUpdatesNow()">Güncellemeleri Kontrol Et</button>
+                    <button class="btn btn-sm btn-primary" id="admin-updates-btn" onclick="PodMediaV1.updateAllAvailableImages()" style="display: none;"></button>
                     <button class="btn btn-sm" onclick="openDiskSelectModal()" data-i18n="diskSelectBtn">Disk Seç</button>
                     <button class="btn btn-sm btn-sleep" id="admin-sleep-btn" onclick="sleepExternalDisk()" style="display: none;" data-i18n="diskSleepBtn">Diski Uyut</button>
                     <button class="btn btn-sm btn-wake" id="admin-wake-btn" onclick="wakeExternalDisk()" style="display: none;" data-i18n="diskWakeBtn">Diski Uyandır</button>
@@ -541,7 +544,7 @@
                         <label for="set-bazarr-os-pass" data-i18n="lblBazarrOsPass">OpenSubtitles.com Şifre (Opsiyonel)</label>
                         <input type="password" id="set-bazarr-os-pass" autocomplete="off" placeholder="password">
                     </div>
-                    <div class="eco-sub" style="grid-column: 1 / -1;" data-i18n="bazarrFreeProvidersNote">Ücretsiz &amp; şifresiz altyazı sağlayıcıları (Embedded, BSPlayer, YIFY, Subf2m, Subtitlecat, SubVault) Bazarr açılırken otomatik etkinleştirilir.</div>
+                    <div class="eco-sub" style="grid-column: 1 / -1;" data-i18n="bazarrFreeProvidersNote">Dahili ücretsiz/şifresiz altyazı kaynakları, ffsubsync ses senkronizasyonu ve Subzero temizliği Bazarr açılırken otomatik etkinleştirilir.</div>
                 </div>
                 </div>
 
@@ -705,18 +708,18 @@
                         <span data-i18n="lblModJellyseerr">İstek Portalı (Jellyseerr — Jellyfin)</span>
                         <label class="switch sm"><input type="checkbox" id="set-enable-jellyseerr"><span class="slider"></span></label>
                     </div>
-                    <div class="field-toggle">
+                    <div class="field-toggle" style="grid-column: 1 / -1;">
                         <span data-i18n="lblIdleExit">Boşta Tamamen Kapan (Tüm modlar durunca çık)</span>
                         <label class="switch sm"><input type="checkbox" id="set-idle-exit"><span class="slider"></span></label>
                     </div>
-                    <div class="field-toggle" style="grid-column: 1 / -1;">
-                        <span data-i18n="lblAutoUpdate">Otomatik Konteyner Güncelleme</span>
-                        <label class="switch sm">
-                            <input type="checkbox" id="set-auto-update" checked>
-                            <span class="slider"></span>
-                        </label>
-                    </div>
                 </div>
+
+                <div class="settings-group-title" data-i18n="setGroupVersions">Servis Sürümleri &amp; Geri Alma</div>
+                <div class="ver-mgmt-bar">
+                    <button type="button" class="btn btn-sm" id="btn-check-verified-updates" onclick="PodMediaV1.checkVerifiedUpdatesNow()" data-i18n="checkVerifiedBtn">Doğrulanmış Sürümleri Kontrol Et</button>
+                    <span class="eco-sub" id="verified-catalog-meta"></span>
+                </div>
+                <div class="ver-mgmt-list" id="settings-versions-list"></div>
 
                 <div class="settings-footer">
                     <button type="button" class="btn" id="btn-reset-settings" onclick="resetSettingsToDefaults()" data-i18n="resetSettingsBtn">↺ Varsayılanlara Sıfırla</button>
@@ -854,9 +857,6 @@
                 stopAll: '<svg class="ui-ico sm" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor" stroke="none"/></svg><span>Durdur</span>',
                 quitBtn: '<svg class="ui-ico sm" viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg><span>Kapat</span>',
                 quitConfirm: "PodMedia'yı ve tüm çalışan servisleri durdurup harici diski serbest bırakmak istiyor musunuz?",
-                autoUpdateActive: 'Güncellemeleri Kontrol Et',
-                autoUpdateScanning: 'Kontrol ediliyor...',
-                autoUpdateUpToDate: '✓ Sistem Güncel',
                 diskSelectBtn: 'Disk Seç',
                 diskSleepBtn: 'Diski Uyut',
                 diskWakeBtn: 'Diski Uyandır',
@@ -881,11 +881,13 @@
                 setGroupNetwork: 'Plex, Trakt & Ağ',
                 setGroupMusic: 'Müzik & Slskd',
                 setGroupSystem: 'Sistem & Modüller',
+                setGroupVersions: 'Servis Sürümleri & Geri Alma',
+                checkVerifiedBtn: 'Doğrulanmış Sürümleri Kontrol Et',
                 lblSubtitleLangs: 'Altyazı Dilleri (Bazarr • ISO Kodu)',
                 lblBazarrSubdlKey: 'SubDL API Anahtarı (Opsiyonel)',
                 lblBazarrOsUser: 'OpenSubtitles.com Kullanıcı (Opsiyonel)',
                 lblBazarrOsPass: 'OpenSubtitles.com Şifre (Opsiyonel)',
-                bazarrFreeProvidersNote: 'Ücretsiz & şifresiz altyazı sağlayıcıları (Embedded, BSPlayer, YIFY, Subf2m, Subtitlecat, SubVault) Bazarr açılırken otomatik etkinleştirilir.',
+                bazarrFreeProvidersNote: 'Dahili ücretsiz/şifresiz altyazı kaynakları, ffsubsync ses senkronizasyonu ve Subzero temizliği Bazarr açılırken otomatik etkinleştirilir.',
                 lblJellyfinUser: 'Jellyfin Yönetici Kullanıcı Adı',
                 lblJellyfinPass: 'Jellyfin Yönetici Şifresi (İlk Kurulum)',
                 lblMediaServer: 'Medya Sunucusu',
@@ -899,27 +901,56 @@
                 lblModJellyseerr: 'İstek Portalı (Jellyseerr — Jellyfin)',
                 lblIdleExit: 'Boşta Tamamen Kapan (Tüm modlar durunca çık)',
                 wizTitle: 'PodMedia İlk Kurulum',
-                wizSub: 'Medya merkezinizi 3 kısa adımda kişiselleştirin.',
-                wizStep1Title: '1. Hangi Medya Sunucusunu Kullanmak İstersiniz?',
+                wizSub: 'Medya merkezinizi 5 kısa adımda eksiksiz kurun.',
+                wizStep1Title: '1. Sistem Hazırlık Kontrolü',
+                wizPfOsLbl: 'İşletim Sistemi & Mimari',
+                wizPfRtLbl: 'Konteyner Motoru (Podman / Docker)',
+                wizPfIpLbl: 'Yerel Ağ (LAN) IP',
+                wizPfDiskLbl: 'Kullanılabilir Yerel Alan',
+                wizStartRt: '⚡ Konteyner Motorunu Başlat',
+                wizStep2Title: '2. Medya Sunucusu ve Hesap',
                 wizJfTitle: '🟣 Jellyfin (Önerilen)',
                 wizJfDesc: '%100 ücretsiz ve açık kaynak. Mobil izleme, donanım hızlandırma ve aile profilleri tamamen ücretsiz.',
                 wizPlexDesc: 'Plex Watchlist, Plexamp ve mevcut Plex hesabınızla tam entegrasyon.',
                 wizJfUserLbl: 'Jellyfin Kullanıcı Adı',
                 wizJfPassLbl: 'Jellyfin Şifre',
                 wizJfAutoNote: 'İlk açılışta Jellyfin sihirbazı ve Film/Dizi/Müzik kütüphaneleri bu hesapla sıfır dokunuşla hazırlanır.',
-                wizStep2Title: '2. İhtiyacınız Olan Paketleri Seçin',
-                wizModDlTitle: '📥 İndirme Otomasyonu',
+                wizPlexClaimLbl: 'Plex Claim Kodu (İsteğe Bağlı)',
+                wizPlexClaimHint: 'plex.tv/claim adresinden aldığınız claim-xxxx kodunu yapıştırırsanız Plex ilk açılışta hesabınıza otomatik bağlanır.',
+                wizStep3Title: '3. Depolama ve Harici Arşiv Diski',
+                wizMediaDirLbl: 'Medya Klasörü (Filmler, Diziler, Müzik)',
+                wizDownloadsDirLbl: 'Geçici İndirme Klasörü',
+                wizExtDiskLbl: 'Harici Arşiv Diski (İsteğe Bağlı)',
+                wizDiskPolicyLbl: 'Harici Disk Uyandırma Politikası',
+                wizStep4Title: '4. Opsiyonel Modüller ve Dış Hesaplar',
+                wizLegalNote: 'PodMedia yalnızca kendi yasal medya kütüphaneniz ve yetkili kaynaklarla kullanım içindir; önceden tanımlı tracker veya telifli içerik barındırmaz.',
+                wizModDlTitle: '📥 İndirme Otomasyonu (Opsiyonel)',
                 wizModDlDesc: 'Radarr, Sonarr, Prowlarr, qBittorrent (otomatik bağlanır)',
                 wizModJsTitle: '🍿 İstek Portalı (Jellyseerr)',
                 wizModJsDesc: 'Jellyfin kullanıcıları için film/dizi keşif & istek arayüzü',
                 wizModBzTitle: '💬 Otomatik Altyazı (Bazarr)',
-                wizModBzDesc: 'İnen film ve dizilere otomatik TR/EN altyazı (ücretsiz sağlayıcılar hazır)',
+                wizModBzDesc: 'Otomatik TR/EN altyazı, ffsubsync senkronizasyon ve temizlik',
+                wizSubLangsLbl: 'Altyazı Dilleri (ISO)',
                 wizModVpnTitle: '🛡️ VPN Kill-Switch (Gluetun)',
-                wizModVpnDesc: 'İndirmeler için opsiyonel WireGuard/OpenVPN',
+                wizModVpnDesc: 'İndirmeler için opsiyonel WireGuard / OpenVPN tüneli',
+                wizVpnProviderLbl: 'VPN Sağlayıcı',
+                wizVpnTypeLbl: 'VPN Protokolü',
+                wizWgKeyLbl: 'WireGuard Private Key',
+                wizWgAddrLbl: 'WireGuard Addresses',
+                wizVpnCountryLbl: 'Sunucu Ülkesi (İsteğe Bağlı)',
+                wizOvpnUserLbl: 'OpenVPN Kullanıcı',
+                wizOvpnPassLbl: 'OpenVPN Şifre',
                 wizModMusTitle: '🎵 Müzik Paketi',
-                wizStep3Title: '3. Kapanma & Uzaktan Başlatma Politikası',
+                wizSlskUserLbl: 'Soulseek (Slskd) Kullanıcı Adı (İsteğe Bağlı)',
+                wizSlskPassLbl: 'Soulseek (Slskd) Şifre (İsteğe Bağlı)',
+                wizLbTokLbl: 'ListenBrainz Token (İsteğe Bağlı)',
+                wizStep5Title: '5. Ağ, Saat Dilimi ve Tamamla',
+                wizTzLbl: 'Saat Dilimi (TZ · Tarayıcıdan Otomatik Algılandı)',
+                wizTsLbl: 'Tailscale Durumu',
                 wizIdleTitle: '⏻ Boşta Tamamen Kapan (Zero-Footprint)',
                 wizIdleDesc: "Kapalı bırakırsanız ağır konteynerler ve harici disk uyur, ama 15 MB'lık tepsi/REST API açık kalarak Tailscale & Akıllı Ev'den sıfırdan başlatmaya izin verir.",
+                wizAutostartLbl: '🚀 Kurulum Bitince Medya Sunucusunu Hemen Başlat',
+                wizAutostartDesc: 'İlk açılış sihirbazını ve kütüphaneleri canlı log eşliğinde hemen hazırlar.',
                 wizFinishNote: "Kurulum tamamlandığında benzersiz API anahtarları üretilir ve yerel ağ / Tailscale IP'niz otomatik eşitlenir.",
                 wizBack: '← Geri',
                 wizLater: 'Daha Sonra',
@@ -974,7 +1005,6 @@
                 lblPlexHost: 'Plex Sunucu Adı',
                 lblTimezone: 'Saat Dilimi (TZ)',
                 lblTraktThreshold: 'Trakt İzlenmiş Sayma Eşiği (%)',
-                lblAutoUpdate: 'Otomatik Konteyner Güncelleme',
                 lblTraktRatings: 'Trakt Yıldız Puanı Eşitleme',
                 lblTraktWatched: 'Trakt İzlenme Geçmişi Eşitleme',
                 saveSettingsBtn: 'Kaydet',
@@ -1042,9 +1072,6 @@
                 stopAll: '<svg class="ui-ico sm" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor" stroke="none"/></svg><span>Stop All</span>',
                 quitBtn: '<svg class="ui-ico sm" viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg><span>Quit</span>',
                 quitConfirm: 'Stop PodMedia and all running services, and safely release external drives?',
-                autoUpdateActive: 'Check Updates',
-                autoUpdateScanning: 'Checking...',
-                autoUpdateUpToDate: '✓ Up to Date',
                 diskSelectBtn: 'Select Disk',
                 diskSleepBtn: 'Sleep Disk',
                 diskWakeBtn: 'Wake Disk',
@@ -1069,11 +1096,13 @@
                 setGroupNetwork: 'Plex, Trakt & Network',
                 setGroupMusic: 'Music & Slskd',
                 setGroupSystem: 'System & Modules',
+                setGroupVersions: 'Service Versions & Rollback',
+                checkVerifiedBtn: 'Check Verified Updates',
                 lblSubtitleLangs: 'Subtitle Languages (Bazarr • ISO Code)',
                 lblBazarrSubdlKey: 'SubDL API Key (Optional)',
                 lblBazarrOsUser: 'OpenSubtitles.com Username (Optional)',
                 lblBazarrOsPass: 'OpenSubtitles.com Password (Optional)',
-                bazarrFreeProvidersNote: 'Free zero-login subtitle providers (Embedded, BSPlayer, YIFY, Subf2m, Subtitlecat, SubVault) are enabled automatically on Bazarr startup.',
+                bazarrFreeProvidersNote: 'Built-in free zero-login subtitle providers, ffsubsync audio alignment, and Subzero cleanup are enabled automatically on Bazarr startup.',
                 lblJellyfinUser: 'Jellyfin Admin Username',
                 lblJellyfinPass: 'Jellyfin Admin Password (First Setup)',
                 lblMediaServer: 'Media Server',
@@ -1087,27 +1116,56 @@
                 lblModJellyseerr: 'Request Portal (Jellyseerr — Jellyfin)',
                 lblIdleExit: 'Zero-Footprint Idle Exit (Quit when all modes stop)',
                 wizTitle: 'PodMedia First-Time Setup',
-                wizSub: 'Customize your media center in 3 quick steps.',
-                wizStep1Title: '1. Choose Your Media Server',
+                wizSub: 'Set up your complete media center in 5 quick steps.',
+                wizStep1Title: '1. System Preflight Check',
+                wizPfOsLbl: 'OS & Architecture',
+                wizPfRtLbl: 'Container Engine (Podman / Docker)',
+                wizPfIpLbl: 'Local Network (LAN) IP',
+                wizPfDiskLbl: 'Available Local Space',
+                wizStartRt: '⚡ Start Container Engine',
+                wizStep2Title: '2. Media Server & Account',
                 wizJfTitle: '🟣 Jellyfin (Recommended)',
                 wizJfDesc: '100% free & open-source. Mobile apps, hardware transcoding, and family profiles included free.',
                 wizPlexDesc: 'Full integration with Plex Watchlist, Plexamp, and your existing Plex account.',
                 wizJfUserLbl: 'Jellyfin Username',
                 wizJfPassLbl: 'Jellyfin Password',
                 wizJfAutoNote: 'On first launch, Jellyfin setup wizard & Movies/Series/Music libraries are auto-provisioned with this account.',
-                wizStep2Title: '2. Select Optional Packages',
-                wizModDlTitle: '📥 Download Automation',
+                wizPlexClaimLbl: 'Plex Claim Code (Optional)',
+                wizPlexClaimHint: 'Paste a claim-xxxx token from plex.tv/claim to auto-link Plex to your account on first start.',
+                wizStep3Title: '3. Storage & External Archive Drive',
+                wizMediaDirLbl: 'Media Folder (Movies, Series, Music)',
+                wizDownloadsDirLbl: 'Staging Downloads Folder',
+                wizExtDiskLbl: 'External Archive Drive (Optional)',
+                wizDiskPolicyLbl: 'External Drive Wake Policy',
+                wizStep4Title: '4. Optional Modules & Accounts',
+                wizLegalNote: 'PodMedia is intended strictly for your own personal media libraries and authorized sources; it includes no indexers or copyrighted media.',
+                wizModDlTitle: '📥 Media Automation (Optional)',
                 wizModDlDesc: 'Radarr, Sonarr, Prowlarr, qBittorrent (auto-wired)',
                 wizModJsTitle: '🍿 Request Portal (Jellyseerr)',
                 wizModJsDesc: 'Discover & request portal for Jellyfin users',
                 wizModBzTitle: '💬 Auto Subtitles (Bazarr)',
-                wizModBzDesc: 'Automatic multi-language subtitles (free providers pre-enabled)',
+                wizModBzDesc: 'Auto TR/EN subtitles, ffsubsync alignment & text cleanup',
+                wizSubLangsLbl: 'Subtitle Languages (ISO)',
                 wizModVpnTitle: '🛡️ VPN Kill-Switch (Gluetun)',
-                wizModVpnDesc: 'Optional WireGuard/OpenVPN kill-switch for downloads',
+                wizModVpnDesc: 'Optional WireGuard / OpenVPN tunnel for downloads',
+                wizVpnProviderLbl: 'VPN Provider',
+                wizVpnTypeLbl: 'VPN Protocol',
+                wizWgKeyLbl: 'WireGuard Private Key',
+                wizWgAddrLbl: 'WireGuard Addresses',
+                wizVpnCountryLbl: 'Server Countries (Optional)',
+                wizOvpnUserLbl: 'OpenVPN Username',
+                wizOvpnPassLbl: 'OpenVPN Password',
                 wizModMusTitle: '🎵 Music Pack',
-                wizStep3Title: '3. Shutdown & Remote Wake Policy',
+                wizSlskUserLbl: 'Soulseek (Slskd) Username (Optional)',
+                wizSlskPassLbl: 'Soulseek (Slskd) Password (Optional)',
+                wizLbTokLbl: 'ListenBrainz Token (Optional)',
+                wizStep5Title: '5. Network, Timezone & Finish',
+                wizTzLbl: 'Timezone (TZ · Auto-Detected from Browser)',
+                wizTsLbl: 'Tailscale Status',
                 wizIdleTitle: '⏻ Zero-Footprint Idle Exit',
                 wizIdleDesc: 'When off, heavy containers and external drives sleep while the ~15 MB tray/REST API stays ready for Tailscale & Smart Home wake.',
+                wizAutostartLbl: '🚀 Start Media Server Immediately After Setup',
+                wizAutostartDesc: 'Provisions initial setup & libraries immediately with live console output.',
                 wizFinishNote: 'Unique API keys are generated and your LAN / Tailscale IP is auto-synced upon completion.',
                 wizBack: '← Back',
                 wizLater: 'Later',
@@ -1162,7 +1220,6 @@
                 lblPlexHost: 'Plex Server Hostname',
                 lblTimezone: 'Timezone (TZ)',
                 lblTraktThreshold: 'Trakt Scrobble Threshold (%)',
-                lblAutoUpdate: 'Automatic Container Updates',
                 lblTraktRatings: 'Sync Trakt Ratings',
                 lblTraktWatched: 'Sync Trakt Watch History',
                 saveSettingsBtn: 'Save',
@@ -1236,7 +1293,12 @@
             const tab = document.getElementById(`tab-${viewName}`);
             if (panel) panel.classList.add('active');
             if (tab) tab.classList.add('active');
-            if (viewName === 'admin') loadSettings();
+            if (viewName === 'admin') {
+                loadSettings();
+                if (window.PodMediaV1 && typeof window.PodMediaV1.fetchImageStatus === 'function') {
+                    window.PodMediaV1.fetchImageStatus();
+                }
+            }
         }
 
         function openAdminSection(sectionId) {
@@ -1247,6 +1309,10 @@
 
         function applyTheme() {
             document.documentElement.setAttribute('data-theme', currentTheme);
+            const metaTheme = document.getElementById('meta-theme-color');
+            if (metaTheme) {
+                metaTheme.setAttribute('content', currentTheme === 'dark' ? '#111318' : '#f7f9fc');
+            }
             const btn = document.getElementById('theme-toggle-btn');
             if (btn) {
                 btn.innerHTML = currentTheme === 'light'
@@ -1273,15 +1339,14 @@
                 }
             });
 
-            const upd = document.getElementById('update-badge');
-            if (upd && !upd.innerText.includes('...') && !upd.innerText.includes('✓')) upd.innerText = t('autoUpdateActive');
             const quitBtn = document.getElementById('quit-podmedia-btn');
             if (quitBtn) quitBtn.innerHTML = t('quitBtn');
 
             if (lastStatusData) updateUI(lastStatusData);
             if (lastHubSummary) renderHubSummary(lastHubSummary);
-            if (window.PodMediaV1 && typeof window.PodMediaV1.syncWizardDependencies === 'function') {
-                window.PodMediaV1.syncWizardDependencies();
+            if (window.PodMediaV1) {
+                if (typeof window.PodMediaV1.syncWizardDependencies === 'function') window.PodMediaV1.syncWizardDependencies();
+                if (typeof window.PodMediaV1.renderImageBadges === 'function') window.PodMediaV1.renderImageBadges();
             }
         }
 
@@ -1600,6 +1665,9 @@
                         modal.style.display = 'none';
                         fetchStatus();
                         fetchHubSummary(true);
+                        if (window.PodMediaV1 && typeof window.PodMediaV1.fetchImageStatus === 'function') {
+                            window.PodMediaV1.fetchImageStatus();
+                        }
                     }, 900);
                     return;
                 }
@@ -1946,7 +2014,6 @@
             document.getElementById('set-plex-ip').value = s.plex_advertise_ip ?? '';
             document.getElementById('set-plex-host').value = s.plex_hostname ?? '';
             document.getElementById('set-tz').value = s.timezone ?? 'Europe/Istanbul';
-            document.getElementById('set-auto-update').checked = !!s.auto_update_enabled;
             document.getElementById('set-disk-wake-policy').value = s.disk_wake_policy ?? 'media_only';
             document.getElementById('set-music-start-slskd').checked = s.music_start_slskd !== false;
             document.getElementById('set-delete-disliked-music').checked = s.delete_disliked_music !== false;
@@ -2038,7 +2105,6 @@
                     plex_advertise_ip: document.getElementById('set-plex-ip').value.trim(),
                     plex_hostname: document.getElementById('set-plex-host').value.trim(),
                     timezone: document.getElementById('set-tz').value.trim(),
-                    auto_update_enabled: document.getElementById('set-auto-update').checked,
                     disk_wake_policy: document.getElementById('set-disk-wake-policy').value,
                     music_start_slskd: document.getElementById('set-music-start-slskd').checked,
                     delete_disliked_music: document.getElementById('set-delete-disliked-music').checked,
@@ -2101,26 +2167,6 @@
             } catch (e) {}
         }
 
-        async function checkUpdatesNow() {
-            const btns = [document.getElementById('update-badge'), document.getElementById('overview-update-btn')].filter(Boolean);
-            btns.forEach(b => { b.disabled = true; b.innerText = t('autoUpdateScanning'); });
-            try {
-                const res = await fetch('/api/updates/check');
-                const data = await res.json();
-                const msg = (data.updated && data.updated.length > 0) ? `✓ ${data.updated.length}` : t('autoUpdateUpToDate');
-                btns.forEach(b => { b.innerText = msg; });
-            } catch (e) {
-                btns.forEach(b => { b.innerText = t('autoUpdateActive'); });
-            } finally {
-                setTimeout(() => {
-                    const b1 = document.getElementById('update-badge');
-                    const b2 = document.getElementById('overview-update-btn');
-                    if (b1) { b1.disabled = false; b1.innerText = t('autoUpdateActive'); }
-                    if (b2) { b2.disabled = false; b2.innerText = t('checkUpdatesShort'); }
-                }, 4000);
-            }
-        }
-
         async function triggerMusicDiscoveryNow() {
             const btn = document.getElementById('lib-music-discovery-btn');
             if (!btn || btn.dataset.busy) return;
@@ -2169,27 +2215,44 @@
         window.hubPollTimer = setInterval(() => fetchHubSummary(false), 6000);
     </script>
 
-    <!-- FIRST-RUN ONBOARDING WIZARD MODAL -->
+    <!-- FIRST-RUN ONBOARDING WIZARD MODAL (5-Step Complete Zero-Touch Setup) -->
     <div class="wizard-overlay" id="onboarding-modal">
         <div class="wizard-dialog">
             <div class="wizard-head">
                 <div class="wizard-brand-row">
-                    <div class="brand-logo" style="width:32px;height:32px;"><img src="/favicon.svg" alt="PodMedia"></div>
+                    <div class="brand-logo" style="width:30px;height:30px;">
+                        <img class="logo-light" src="/web/logo-mark-light.png?v=1.2.1" alt="PodMedia">
+                        <img class="logo-dark" src="/web/logo-mark-dark.png?v=1.2.1" alt="PodMedia">
+                    </div>
                     <div>
                         <div class="wizard-title" data-i18n="wizTitle">PodMedia İlk Kurulum</div>
-                        <div class="eco-sub" data-i18n="wizSub">Medya merkezinizi 3 kısa adımda kişiselleştirin.</div>
+                        <div class="eco-sub" data-i18n="wizSub">Medya merkezinizi 5 kısa adımda eksiksiz kurun.</div>
                     </div>
                 </div>
                 <div class="wizard-steps-dots">
                     <span class="wizard-dot active" id="wiz-dot-1"></span>
                     <span class="wizard-dot" id="wiz-dot-2"></span>
                     <span class="wizard-dot" id="wiz-dot-3"></span>
+                    <span class="wizard-dot" id="wiz-dot-4"></span>
+                    <span class="wizard-dot" id="wiz-dot-5"></span>
                 </div>
             </div>
             <div class="wizard-body">
-                <!-- Step 1: Media Server -->
+                <!-- Step 1: System Preflight -->
                 <div id="wiz-step-1" style="display:flex;flex-direction:column;gap:12px;">
-                    <div style="font-weight:700;font-size:0.9rem;" data-i18n="wizStep1Title">1. Hangi Medya Sunucusunu Kullanmak İstersiniz?</div>
+                    <div style="font-weight:700;font-size:0.9rem;" data-i18n="wizStep1Title">1. Sistem Hazırlık Kontrolü</div>
+                    <div class="wiz-preflight-grid">
+                        <div class="wiz-pf-card"><span class="wiz-pf-lbl" data-i18n="wizPfOsLbl">İşletim Sistemi &amp; Mimari</span><span class="wiz-pf-val" id="wiz-pf-os">...</span></div>
+                        <div class="wiz-pf-card"><span class="wiz-pf-lbl" data-i18n="wizPfRtLbl">Konteyner Motoru (Podman / Docker)</span><span class="wiz-pf-val" id="wiz-pf-runtime">...</span></div>
+                        <div class="wiz-pf-card"><span class="wiz-pf-lbl" data-i18n="wizPfIpLbl">Yerel Ağ (LAN) IP</span><span class="wiz-pf-val" id="wiz-pf-ip">...</span></div>
+                        <div class="wiz-pf-card"><span class="wiz-pf-lbl" data-i18n="wizPfDiskLbl">Kullanılabilir Yerel Alan</span><span class="wiz-pf-val" id="wiz-pf-disk">...</span></div>
+                    </div>
+                    <button type="button" class="btn btn-sm" id="wiz-start-rt-btn" style="display:none;" onclick="PodMediaV1.startWizardRuntime()" data-i18n="wizStartRt">⚡ Konteyner Motorunu Başlat</button>
+                </div>
+
+                <!-- Step 2: Media Server & Account -->
+                <div id="wiz-step-2" style="display:none;flex-direction:column;gap:12px;">
+                    <div style="font-weight:700;font-size:0.9rem;" data-i18n="wizStep2Title">2. Medya Sunucusu ve Hesap</div>
                     <div class="wizard-choice-grid">
                         <button type="button" class="wizard-choice-card selected" id="wiz-card-jellyfin" onclick="PodMediaV1.setWizardMediaServer('jellyfin')">
                             <h4 data-i18n="wizJfTitle">🟣 Jellyfin (Önerilen)</h4>
@@ -2213,40 +2276,139 @@
                         </div>
                         <div class="eco-sub" data-i18n="wizJfAutoNote">İlk açılışta Jellyfin sihirbazı ve Film/Dizi/Müzik kütüphaneleri bu hesapla sıfır dokunuşla hazırlanır.</div>
                     </div>
+                    <div id="wiz-plex-creds" style="display:none;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--bg-subtle);">
+                        <div class="field">
+                            <label for="wiz-plex-claim" data-i18n="wizPlexClaimLbl">Plex Claim Kodu (İsteğe Bağlı)</label>
+                            <input type="text" id="wiz-plex-claim" autocomplete="off" placeholder="claim-xxxxxxxxxxxxxxxxxxxx">
+                        </div>
+                        <div class="eco-sub" data-i18n="wizPlexClaimHint">plex.tv/claim adresinden aldığınız claim-xxxx kodunu yapıştırırsanız Plex ilk açılışta hesabınıza otomatik bağlanır.</div>
+                    </div>
                 </div>
-                <!-- Step 2: Optional Modules (Dynamically coupled to Step 1 Media Server!) -->
-                <div id="wiz-step-2" style="display:none;flex-direction:column;gap:10px;">
-                    <div style="font-weight:700;font-size:0.9rem;" data-i18n="wizStep2Title">2. İhtiyacınız Olan Paketleri Seçin</div>
+
+                <!-- Step 3: Storage & External Archive Disk -->
+                <div id="wiz-step-3" style="display:none;flex-direction:column;gap:12px;">
+                    <div style="font-weight:700;font-size:0.9rem;" data-i18n="wizStep3Title">3. Depolama ve Harici Arşiv Diski</div>
+                    <div class="settings-grid" style="gap:10px;">
+                        <div class="field">
+                            <label for="wiz-media-dir" data-i18n="wizMediaDirLbl">Medya Klasörü (Filmler, Diziler, Müzik)</label>
+                            <input type="text" id="wiz-media-dir" value="./media" placeholder="./media">
+                        </div>
+                        <div class="field">
+                            <label for="wiz-downloads-dir" data-i18n="wizDownloadsDirLbl">Geçici İndirme Klasörü</label>
+                            <input type="text" id="wiz-downloads-dir" value="./downloads" placeholder="./downloads">
+                        </div>
+                        <div class="field">
+                            <label for="wiz-ext-disk" data-i18n="wizExtDiskLbl">Harici Arşiv Diski (İsteğe Bağlı)</label>
+                            <select id="wiz-ext-disk"><option value="">Yerel Depolama (Harici Disk Yok)</option></select>
+                        </div>
+                        <div class="field">
+                            <label for="wiz-disk-policy" data-i18n="wizDiskPolicyLbl">Harici Disk Uyandırma Politikası</label>
+                            <select id="wiz-disk-policy">
+                                <option value="media_only" data-i18n="optWakeMediaOnly">Yalnızca Film/Dizi servisleri başlarken (Önerilen)</option>
+                                <option value="manual" data-i18n="optWakeManual">Yalnızca manuel uyandır (0 RPM)</option>
+                                <option value="always" data-i18n="optWakeAlways">PodMedia açılır açılmaz uyandır</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Step 4: Optional Modules & External Credentials (Coupled & Clean) -->
+                <div id="wiz-step-4" style="display:none;flex-direction:column;gap:10px;">
+                    <div style="font-weight:700;font-size:0.9rem;" data-i18n="wizStep4Title">4. Opsiyonel Modüller ve Dış Hesaplar</div>
+                    <div class="wiz-legal-banner" data-i18n="wizLegalNote">PodMedia yalnızca kendi yasal medya kütüphaneniz ve yetkili kaynaklarla kullanım içindir; önceden tanımlı tracker veya telifli içerik barındırmaz.</div>
                     <div class="mod-item">
-                        <div><div class="mod-item-title" data-i18n="wizModDlTitle">📥 İndirme Otomasyonu</div><div class="mod-item-desc" data-i18n="wizModDlDesc">Radarr, Sonarr, Prowlarr, qBittorrent (otomatik bağlanır)</div></div>
-                        <label class="switch sm"><input type="checkbox" id="wiz-downloads" checked onchange="PodMediaV1.syncWizardDependencies()"><span class="slider"></span></label>
+                        <div><div class="mod-item-title" data-i18n="wizModDlTitle">📥 İndirme Otomasyonu (Opsiyonel)</div><div class="mod-item-desc" data-i18n="wizModDlDesc">Radarr, Sonarr, Prowlarr, qBittorrent (otomatik bağlanır)</div></div>
+                        <label class="switch sm"><input type="checkbox" id="wiz-downloads" onchange="PodMediaV1.syncWizardDependencies()"><span class="slider"></span></label>
                     </div>
                     <div class="mod-item sub-mod" id="wiz-row-jellyseerr">
-                        <div><div class="mod-item-title" data-i18n="wizModJsTitle">🍿 İstek Portalı (Jellyseerr)</div><div class="mod-item-desc" data-i18n="wizModJsDesc">Jellyfin kullanıcıları için film/dizi keşif & istek arayüzü</div></div>
+                        <div><div class="mod-item-title" data-i18n="wizModJsTitle">🍿 İstek Portalı (Jellyseerr)</div><div class="mod-item-desc" data-i18n="wizModJsDesc">Jellyfin kullanıcıları için film/dizi keşif &amp; istek arayüzü</div></div>
                         <label class="switch sm"><input type="checkbox" id="wiz-jellyseerr"><span class="slider"></span></label>
                     </div>
                     <div class="mod-item sub-mod" id="wiz-row-bazarr">
-                        <div><div class="mod-item-title" data-i18n="wizModBzTitle">💬 Otomatik Altyazı (Bazarr)</div><div class="mod-item-desc" data-i18n="wizModBzDesc">İnen film ve dizilere otomatik TR/EN altyazı</div></div>
-                        <label class="switch sm"><input type="checkbox" id="wiz-bazarr"><span class="slider"></span></label>
+                        <div><div class="mod-item-title" data-i18n="wizModBzTitle">💬 Otomatik Altyazı (Bazarr)</div><div class="mod-item-desc" data-i18n="wizModBzDesc">Otomatik TR/EN altyazı, ffsubsync senkronizasyon ve temizlik</div></div>
+                        <label class="switch sm"><input type="checkbox" id="wiz-bazarr" onchange="PodMediaV1.syncWizardDependencies()"><span class="slider"></span></label>
+                    </div>
+                    <div class="wiz-sub-panel" id="wiz-bazarr-fields" style="display:none;">
+                        <div class="settings-grid" style="gap:8px;">
+                            <div class="field"><label for="wiz-sub-langs" data-i18n="wizSubLangsLbl">Altyazı Dilleri (ISO)</label><input type="text" id="wiz-sub-langs" value="tr,en" placeholder="tr,en"></div>
+                            <div class="field"><label for="wiz-bz-subdl-key" data-i18n="lblBazarrSubdlKey">SubDL API Anahtarı (Opsiyonel)</label><input type="password" id="wiz-bz-subdl-key" autocomplete="off" placeholder="Optional API key"></div>
+                            <div class="field"><label for="wiz-bz-os-user" data-i18n="lblBazarrOsUser">OpenSubtitles.com Kullanıcı (Opsiyonel)</label><input type="text" id="wiz-bz-os-user" autocomplete="off" placeholder="Optional username"></div>
+                            <div class="field"><label for="wiz-bz-os-pass" data-i18n="lblBazarrOsPass">OpenSubtitles.com Şifre (Opsiyonel)</label><input type="password" id="wiz-bz-os-pass" autocomplete="off" placeholder="Optional password"></div>
+                        </div>
                     </div>
                     <div class="mod-item sub-mod" id="wiz-row-vpn">
-                        <div><div class="mod-item-title" data-i18n="wizModVpnTitle">🛡️ VPN Kill-Switch (Gluetun)</div><div class="mod-item-desc" data-i18n="wizModVpnDesc">İndirmeler için opsiyonel WireGuard/OpenVPN</div></div>
-                        <label class="switch sm"><input type="checkbox" id="wiz-vpn"><span class="slider"></span></label>
+                        <div><div class="mod-item-title" data-i18n="wizModVpnTitle">🛡️ VPN Kill-Switch (Gluetun)</div><div class="mod-item-desc" data-i18n="wizModVpnDesc">İndirmeler için opsiyonel WireGuard / OpenVPN tüneli</div></div>
+                        <label class="switch sm"><input type="checkbox" id="wiz-vpn" onchange="PodMediaV1.syncWizardDependencies()"><span class="slider"></span></label>
+                    </div>
+                    <div class="wiz-sub-panel" id="wiz-vpn-fields" style="display:none;">
+                        <div class="settings-grid" style="gap:8px;">
+                            <div class="field">
+                                <label for="wiz-vpn-provider" data-i18n="wizVpnProviderLbl">VPN Sağlayıcı</label>
+                                <select id="wiz-vpn-provider">
+                                    <option value="mullvad">Mullvad</option>
+                                    <option value="protonvpn">ProtonVPN</option>
+                                    <option value="nordvpn">NordVPN</option>
+                                    <option value="surfshark">Surfshark</option>
+                                    <option value="custom">Custom</option>
+                                </select>
+                            </div>
+                            <div class="field">
+                                <label for="wiz-vpn-type" data-i18n="wizVpnTypeLbl">VPN Protokolü</label>
+                                <select id="wiz-vpn-type" onchange="PodMediaV1.syncWizardDependencies()">
+                                    <option value="wireguard">WireGuard</option>
+                                    <option value="openvpn">OpenVPN</option>
+                                </select>
+                            </div>
+                            <div class="field"><label for="wiz-vpn-countries" data-i18n="wizVpnCountryLbl">Sunucu Ülkesi (İsteğe Bağlı)</label><input type="text" id="wiz-vpn-countries" autocomplete="off" placeholder="Netherlands, Germany"></div>
+                        </div>
+                        <div id="wiz-wg-block" class="settings-grid" style="gap:8px;">
+                            <div class="field"><label for="wiz-wg-key" data-i18n="wizWgKeyLbl">WireGuard Private Key</label><input type="password" id="wiz-wg-key" autocomplete="off" placeholder="Optional private key"></div>
+                            <div class="field"><label for="wiz-wg-addr" data-i18n="wizWgAddrLbl">WireGuard Addresses</label><input type="text" id="wiz-wg-addr" autocomplete="off" placeholder="10.x.x.x/32"></div>
+                        </div>
+                        <div id="wiz-ovpn-block" class="settings-grid" style="gap:8px;display:none;">
+                            <div class="field"><label for="wiz-ovpn-user" data-i18n="wizOvpnUserLbl">OpenVPN Kullanıcı</label><input type="text" id="wiz-ovpn-user" autocomplete="off"></div>
+                            <div class="field"><label for="wiz-ovpn-pass" data-i18n="wizOvpnPassLbl">OpenVPN Şifre</label><input type="password" id="wiz-ovpn-pass" autocomplete="off"></div>
+                        </div>
                     </div>
                     <div class="mod-item">
-                        <div><div class="mod-item-title" data-i18n="wizModMusTitle">🎵 Müzik Paketi</div><div class="mod-item-desc" id="wiz-music-desc">Finamp / Jellyfin + Aurral + Slskd (FLAC keşif & indirme)</div></div>
-                        <label class="switch sm"><input type="checkbox" id="wiz-music"><span class="slider"></span></label>
+                        <div><div class="mod-item-title" data-i18n="wizModMusTitle">🎵 Müzik Paketi</div><div class="mod-item-desc" id="wiz-music-desc">Finamp / Jellyfin + Aurral + Slskd (FLAC keşif &amp; indirme)</div></div>
+                        <label class="switch sm"><input type="checkbox" id="wiz-music" onchange="PodMediaV1.syncWizardDependencies()"><span class="slider"></span></label>
+                    </div>
+                    <div class="wiz-sub-panel" id="wiz-music-fields" style="display:none;">
+                        <div class="settings-grid" style="gap:8px;">
+                            <div class="field"><label for="wiz-slskd-user" data-i18n="wizSlskUserLbl">Soulseek (Slskd) Kullanıcı Adı (İsteğe Bağlı)</label><input type="text" id="wiz-slskd-user" autocomplete="off" placeholder="Optional username"></div>
+                            <div class="field"><label for="wiz-slskd-pass" data-i18n="wizSlskPassLbl">Soulseek (Slskd) Şifre (İsteğe Bağlı)</label><input type="password" id="wiz-slskd-pass" autocomplete="off" placeholder="Optional password"></div>
+                            <div class="field" style="grid-column: 1 / -1;"><label for="wiz-lb-token" data-i18n="wizLbTokLbl">ListenBrainz Token (İsteğe Bağlı)</label><input type="password" id="wiz-lb-token" autocomplete="off" placeholder="Optional token"></div>
+                        </div>
                     </div>
                 </div>
-                <!-- Step 3: Standby & Finish -->
-                <div id="wiz-step-3" style="display:none;flex-direction:column;gap:12px;">
-                    <div style="font-weight:700;font-size:0.9rem;" data-i18n="wizStep3Title">3. Kapanma & Uzaktan Başlatma Politikası</div>
+
+                <!-- Step 5: Network, Timezone & Finish -->
+                <div id="wiz-step-5" style="display:none;flex-direction:column;gap:12px;">
+                    <div style="font-weight:700;font-size:0.9rem;" data-i18n="wizStep5Title">5. Ağ, Saat Dilimi ve Tamamla</div>
+                    <div class="settings-grid" style="gap:10px;">
+                        <div class="field">
+                            <label for="wiz-tz" data-i18n="wizTzLbl">Saat Dilimi (TZ · Tarayıcıdan Otomatik Algılandı)</label>
+                            <input type="text" id="wiz-tz" value="UTC" placeholder="Europe/Istanbul">
+                        </div>
+                        <div class="wiz-pf-card">
+                            <span class="wiz-pf-lbl" data-i18n="wizTsLbl">Tailscale Durumu</span>
+                            <span class="wiz-pf-val" id="wiz-ts-status">...</span>
+                        </div>
+                    </div>
                     <div class="mod-item">
                         <div>
                             <div class="mod-item-title" data-i18n="wizIdleTitle">⏻ Boşta Tamamen Kapan (Zero-Footprint)</div>
-                            <div class="mod-item-desc" data-i18n="wizIdleDesc">Kapalı bırakırsanız ağır konteynerler ve harici disk uyur, ama 15 MB'lık tepsi/REST API açık kalarak Tailscale & Akıllı Ev'den sıfırdan başlatmaya izin verir.</div>
+                            <div class="mod-item-desc" data-i18n="wizIdleDesc">Kapalı bırakırsanız ağır konteynerler ve harici disk uyur, ama 15 MB'lık tepsi/REST API açık kalarak Tailscale &amp; Akıllı Ev'den sıfırdan başlatmaya izin verir.</div>
                         </div>
                         <label class="switch sm"><input type="checkbox" id="wiz-idle-exit"><span class="slider"></span></label>
+                    </div>
+                    <div class="mod-item">
+                        <div>
+                            <div class="mod-item-title" data-i18n="wizAutostartLbl">🚀 Kurulum Bitince Medya Sunucusunu Hemen Başlat</div>
+                            <div class="mod-item-desc" data-i18n="wizAutostartDesc">İlk açılış sihirbazını ve kütüphaneleri canlı log eşliğinde hemen hazırlar.</div>
+                        </div>
+                        <label class="switch sm"><input type="checkbox" id="wiz-autostart" checked><span class="slider"></span></label>
                     </div>
                     <div class="eco-sub" data-i18n="wizFinishNote">Kurulum tamamlandığında benzersiz API anahtarları üretilir ve yerel ağ / Tailscale IP'niz otomatik eşitlenir.</div>
                 </div>

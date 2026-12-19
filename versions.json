@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-19",
+  "services": {
+    "plex": {
+      "repo": "lscr.io/linuxserver/plex",
+      "tag": "1.43.6",
+      "env_var": "PLEX_IMAGE"
+    },
+    "jellyfin": {
+      "repo": "lscr.io/linuxserver/jellyfin",
+      "tag": "version-12.4ubu2604",
+      "env_var": "JELLYFIN_IMAGE"
+    },
+    "radarr": {
+      "repo": "lscr.io/linuxserver/radarr",
+      "tag": "7.0.3",
+      "env_var": "RADARR_IMAGE"
+    },
+    "sonarr": {
+      "repo": "lscr.io/linuxserver/sonarr",
+      "tag": "4.0.20",
+      "env_var": "SONARR_IMAGE"
+    },
+    "prowlarr": {
+      "repo": "lscr.io/linuxserver/prowlarr",
+      "tag": "3.1.0",
+      "env_var": "PROWLARR_IMAGE"
+    },
+    "qbittorrent": {
+      "repo": "lscr.io/linuxserver/qbittorrent",
+      "tag": "5.3.1",
+      "env_var": "QBITTORRENT_IMAGE"
+    },
+    "flaresolverr": {
+      "repo": "ghcr.io/flaresolverr/flaresolverr",
+      "tag": "v3.5.2",
+      "env_var": "FLARESOLVERR_IMAGE"
+    },
+    "slskd": {
+      "repo": "ghcr.io/slskd/slskd",
+      "tag": "0.26.2",
+      "env_var": "SLSKD_IMAGE"
+    },
+    "aurral": {
+      "repo": "ghcr.io/lklynet/aurral",
+      "tag": "3.2.0",
+      "env_var": "AURRAL_IMAGE"
+    },
+    "plextraktsync": {
+      "repo": "ghcr.io/taxel/plextraktsync",
+      "tag": "0.36.0",
+      "env_var": "PLEXTRAKTSYNC_IMAGE"
+    },
+    "bazarr": {
+      "repo": "lscr.io/linuxserver/bazarr",
+      "tag": "1.6.3",
+      "env_var": "BAZARR_IMAGE"
+    },
+    "jellyseerr": {
+      "repo": "docker.io/fallenbagel/jellyseerr",
+      "tag": "2.7.3",
+      "env_var": "JELLYSEERR_IMAGE"
+    },
+    "gluetun": {
+      "repo": "docker.io/qmcgaw/gluetun",
+      "tag": "v3.41.3",
+      "env_var": "GLUETUN_IMAGE"
+    }
+  }
+}

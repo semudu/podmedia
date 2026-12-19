@@ -103,12 +103,25 @@ def compose_str():
     return get_runtime_info()["compose_str"]
 
 
-def compose_up_cmd(services, force_recreate=False, extra_files=None, compose_file="podman-compose.yml"):
+COMPOSE_FILE_CANDIDATES = ("compose.yaml", "compose.yml", "docker-compose.yml", "podman-compose.yml")
+
+
+def resolve_compose_file(cwd=None, default="compose.yaml"):
+    """Finds the best matching compose manifest inside cwd, preferring standard compose.yaml."""
+    if cwd:
+        for fname in COMPOSE_FILE_CANDIDATES:
+            if os.path.exists(os.path.join(cwd, fname)):
+                return fname
+    return default
+
+
+def compose_up_cmd(services, force_recreate=False, extra_files=None, compose_file=None, cwd=None):
     """Builds a compose up -d command string compatible with Podman Compose and Docker Compose v2."""
     c_str = compose_str() or "podman-compose"
+    resolved_file = resolve_compose_file(cwd) if compose_file is None else compose_file
     files = []
-    if compose_file:
-        files.append(compose_file)
+    if resolved_file:
+        files.append(resolved_file)
     if extra_files:
         files.extend(extra_files)
     file_flags = (" ".join(f'-f "{f}"' for f in files) + " ") if files else ""
@@ -161,6 +174,27 @@ def list_running_containers(prefix="media_center_"):
     except Exception:
         pass
     return names
+
+
+def list_container_states_and_images(prefix="media_center_"):
+    """Returns dict[name, {'image': str, 'running': bool}] for all existing containers in one CLI call."""
+    info = {}
+    try:
+        cmd = [cli(), "ps", "-a", "--format", "{{.Names}}|{{.Image}}|{{.State}}"]
+        if prefix:
+            cmd = [cli(), "ps", "-a", "--filter", f"name={prefix}", "--format", "{{.Names}}|{{.Image}}|{{.State}}"]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=8, **subproc_kwargs())
+        if res.returncode == 0:
+            for line in res.stdout.strip().splitlines():
+                parts = line.strip().split("|", 2)
+                if len(parts) >= 2 and parts[0].strip():
+                    cname = parts[0].strip()
+                    img = parts[1].strip()
+                    st = parts[2].strip().lower() if len(parts) > 2 else ""
+                    info[cname] = {"image": img, "running": (st == "running")}
+    except Exception:
+        pass
+    return info
 
 
 def inspect_format(cname, fmt, timeout=5):

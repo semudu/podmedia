@@ -1,13 +1,21 @@
 # Bazarr Reference Configuration Template
 # On first container boot, Bazarr generates config/config/config.yaml with a unique API key,
-# and PodMedia (app/bootstrapper.py) automatically wires Radarr, Sonarr, tr/en language profiles,
-# and free zero-login subtitle providers via Bazarr's REST API.
+# and PodMedia (app/bootstrapper.py) automatically wires Radarr, Sonarr, media server sync,
+# tr/en language profiles, 8 free providers, Subzero cleanup, and ffsubsync auto-sync via Bazarr's REST API.
 auth:
   type: null
 general:
   use_radarr: false
   use_sonarr: false
   utf8_encode: true
+  minimum_score: 70
+  minimum_score_movie: 60
+  upgrade_subs: true
+  days_to_upgrade_subs: 14
+  ignore_pgs_subs: true
+  ignore_vobsub_subs: true
+  parse_embedded_audio_track: true
+  subzero_mods: common,remove_tags,OCR_fixes,remove_HI
   enabled_providers:
     - embeddedsubtitles
     - bsplayer
@@ -15,3 +23,19 @@ general:
     - subf2m
     - subtitlecat
     - subvault
+    - tvsubtitles
+    - animetosho
+subsync:
+  use_subsync: true
+  engine: ffsubsync
+  no_fix_framerate: false
+  gss: true
+  max_offset_seconds: 120
+  quality_max_offset_seconds: 120
+  quality_max_framerate_deviation: 0.1
+  use_original_language: true
+  auto_use_original_language: true
+  use_subsync_threshold: true
+  subsync_threshold: 96
+  use_subsync_movie_threshold: true
+  subsync_movie_threshold: 90

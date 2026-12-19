@@ -8,8 +8,291 @@
     let wizardStep = 1;
     let wizardAutoChecked = false;
     let cachedFeatures = null;
+    let cachedImages = null;
+    let cachedCatalogMeta = null;
+    let cachedTraktConfigured = false;
     let loadedMediaServer = 'plex';
     let loadedTraktAvailable = false;
+
+    const SERVICE_LABELS = {
+        plex: 'Plex',
+        jellyfin: 'Jellyfin',
+        plextraktsync: 'PlexTraktSync',
+        radarr: 'Radarr',
+        sonarr: 'Sonarr',
+        qbittorrent: 'qBittorrent',
+        prowlarr: 'Prowlarr',
+        flaresolverr: 'FlareSolverr',
+        bazarr: 'Bazarr',
+        jellyseerr: 'Jellyseerr',
+        gluetun: 'Gluetun (VPN)',
+        aurral: 'Aurral',
+        slskd: 'Slskd',
+    };
+
+    function shortTagLabel(tag) {
+        const t = String(tag || '').trim();
+        if (!t) return '';
+        if (t.startsWith('version-')) {
+            return t.slice('version-'.length).split('ubu')[0];
+        }
+        return t.length > 16 ? (t.slice(0, 14) + '…') : t;
+    }
+
+    function isServiceEnabledInUI(svc) {
+        const f = cachedFeatures || {};
+        const isJf = f.media_server === 'jellyfin';
+        if (svc === 'plex') return !isJf;
+        if (svc === 'jellyfin') return isJf;
+        if (svc === 'plextraktsync') return !isJf && cachedTraktConfigured;
+        if (svc === 'bazarr') return !!f.enable_bazarr;
+        if (svc === 'jellyseerr') return !!f.enable_jellyseerr;
+        if (svc === 'gluetun') return !!f.enable_vpn;
+        if (['radarr', 'sonarr', 'prowlarr', 'qbittorrent', 'flaresolverr'].includes(svc)) {
+            return !!f.enable_downloads;
+        }
+        if (['aurral', 'slskd'].includes(svc)) {
+            return !!f.enable_music;
+        }
+        return true;
+    }
+
+    function renderSettingsVersionsList() {
+        const listEl = el('settings-versions-list');
+        const metaEl = el('verified-catalog-meta');
+        const images = cachedImages;
+        if (!listEl) return;
+
+        const tr = isTr();
+        if (metaEl) {
+            const availCount = images
+                ? Object.keys(images).filter(s => images[s] && images[s].update_available && isServiceEnabledInUI(s)).length
+                : 0;
+            const datePart = (cachedCatalogMeta && cachedCatalogMeta.updated_at) ? ` · ${cachedCatalogMeta.updated_at}` : '';
+            if (availCount > 0) {
+                metaEl.innerText = tr
+                    ? `${availCount} doğrulanmış güncelleme mevcut${datePart}`
+                    : `${availCount} verified update(s) available${datePart}`;
+                metaEl.style.color = 'var(--accent)';
+            } else {
+                metaEl.innerText = tr
+                    ? `✓ Tüm etkin servisler güncel${datePart}`
+                    : `✓ All active services up to date${datePart}`;
+                metaEl.style.color = '';
+            }
+        }
+
+        if (!images) {
+            listEl.innerHTML = '';
+            return;
+        }
+
+        listEl.innerHTML = '';
+        Object.keys(images).forEach(svc => {
+            if (!isServiceEnabledInUI(svc)) return;
+            const info = images[svc] || {};
+            const activeTag = info.running_tag || info.active_tag || info.pinned_tag || '';
+            const pinnedTag = info.pinned_tag || '';
+            const verifiedTag = info.verified_tag || pinnedTag;
+
+            const row = document.createElement('div');
+            row.className = 'ver-mgmt-row';
+
+            const left = document.createElement('div');
+            left.className = 'ver-mgmt-left';
+
+            const nameEl = document.createElement('span');
+            nameEl.className = 'ver-mgmt-name';
+            nameEl.innerText = SERVICE_LABELS[svc] || svc;
+            left.appendChild(nameEl);
+
+            const curPill = document.createElement('span');
+            curPill.className = 'svc-ver-pill' + (info.is_overridden ? ' custom' : '');
+            curPill.title = `${info.repo || ''}:${activeTag}`;
+            curPill.innerText = shortTagLabel(activeTag);
+            left.appendChild(curPill);
+
+            if (info.update_available) {
+                const arrow = document.createElement('span');
+                arrow.className = 'ver-arrow';
+                arrow.innerText = `→ ${shortTagLabel(verifiedTag)}`;
+                left.appendChild(arrow);
+            }
+
+            const actions = document.createElement('div');
+            actions.className = 'ver-mgmt-actions';
+
+            if (info.update_available) {
+                const upBtn = document.createElement('button');
+                upBtn.type = 'button';
+                upBtn.className = 'btn btn-sm btn-ver btn-ver-update';
+                upBtn.innerText = tr ? '↑ Güncelle' : '↑ Update';
+                upBtn.title = tr
+                    ? `Doğrulanmış sürüme güncelle (${verifiedTag})`
+                    : `Update to verified release (${verifiedTag})`;
+                upBtn.onclick = () => updateServiceImage(svc);
+                actions.appendChild(upBtn);
+            }
+
+            if (info.can_rollback) {
+                const rbTarget = (info.previous_tag && info.previous_tag !== info.active_tag)
+                    ? info.previous_tag
+                    : pinnedTag;
+                const rbBtn = document.createElement('button');
+                rbBtn.type = 'button';
+                rbBtn.className = 'btn btn-sm btn-ver btn-ver-rollback';
+                rbBtn.innerText = tr ? '↺ Geri Al' : '↺ Rollback';
+                rbBtn.title = tr
+                    ? `Önceki / ana sürüme dön (${rbTarget})`
+                    : `Roll back to previous / baseline tag (${rbTarget})`;
+                rbBtn.onclick = () => rollbackServiceImage(svc);
+                actions.appendChild(rbBtn);
+            }
+
+            row.appendChild(left);
+            row.appendChild(actions);
+            listEl.appendChild(row);
+        });
+    }
+
+    function renderImageBadges() {
+        const images = cachedImages;
+        if (!images) return;
+        const tr = isTr();
+        let availCount = 0;
+
+        Object.keys(images).forEach(svc => {
+            const dot = el('dot-app-' + svc);
+            const row = dot && dot.closest ? dot.closest('.service-row') : null;
+            const right = row ? row.querySelector('.svc-right') : null;
+            if (!right) return;
+
+            const info = images[svc] || {};
+            const hasUpd = !!info.update_available;
+            if (hasUpd && isServiceEnabledInUI(svc)) {
+                availCount++;
+            }
+
+            const existingWrap = right.querySelector('.svc-ver-wrap');
+            if (!hasUpd) {
+                // Keep main service rows completely clean when no verified update is pending
+                if (existingWrap) existingWrap.remove();
+                return;
+            }
+
+            let wrap = existingWrap;
+            if (!wrap) {
+                wrap = document.createElement('span');
+                wrap.className = 'svc-ver-wrap';
+                right.insertBefore(wrap, right.firstChild);
+            }
+            wrap.innerHTML = '';
+
+            const curTag = info.running_tag || info.active_tag || info.pinned_tag || '';
+            const verTag = info.verified_tag || '';
+            const upBtn = document.createElement('button');
+            upBtn.type = 'button';
+            upBtn.className = 'btn btn-sm btn-ver btn-ver-update';
+            upBtn.innerText = tr ? '↑ Güncelle' : '↑ Update';
+            upBtn.title = tr
+                ? `Yeni doğrulanmış sürüm: ${curTag} → ${verTag}`
+                : `New verified release: ${curTag} → ${verTag}`;
+            upBtn.onclick = () => updateServiceImage(svc);
+            wrap.appendChild(upBtn);
+        });
+
+        const topBtn = el('admin-updates-btn');
+        if (topBtn) {
+            if (availCount > 0) {
+                topBtn.style.display = 'inline-flex';
+                topBtn.innerText = tr
+                    ? `↑ ${availCount} Güncelleme`
+                    : `↑ ${availCount} Update${availCount > 1 ? 's' : ''}`;
+            } else {
+                topBtn.style.display = 'none';
+            }
+        }
+
+        renderSettingsVersionsList();
+    }
+
+    async function fetchImageStatus(opts) {
+        const checkRemote = !!(opts && opts.checkRemote);
+        const force = !!(opts && opts.force);
+        const qs = [];
+        if (checkRemote) qs.push('check_remote=1');
+        if (force) qs.push('force=1');
+        const url = '/api/images/status' + (qs.length ? '?' + qs.join('&') : '');
+        try {
+            const res = await fetch(url);
+            const data = await res.json();
+            if (data && data.images) {
+                cachedImages = data.images;
+                cachedCatalogMeta = {
+                    updated_at: data.catalog_updated_at || '',
+                    last_checked_ts: data.last_checked_ts || 0,
+                    available_updates: data.available_updates || [],
+                };
+                renderImageBadges();
+            }
+        } catch (e) {}
+    }
+
+    async function checkVerifiedUpdatesNow() {
+        const btn = el('btn-check-verified-updates');
+        const tr = isTr();
+        if (btn) {
+            btn.disabled = true;
+            btn.innerText = tr ? 'Kontrol ediliyor...' : 'Checking...';
+        }
+        try {
+            await fetchImageStatus({ checkRemote: true, force: true });
+            const avail = (cachedCatalogMeta && cachedCatalogMeta.available_updates) || [];
+            const enabledAvail = avail.filter(isServiceEnabledInUI);
+            if (btn) {
+                btn.innerText = enabledAvail.length > 0
+                    ? (tr ? `↑ ${enabledAvail.length} güncelleme bulundu` : `↑ ${enabledAvail.length} update(s) found`)
+                    : (tr ? '✓ Güncel' : '✓ Up to Date');
+            }
+        } finally {
+            setTimeout(() => {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.innerText = isTr() ? 'Doğrulanmış Sürümleri Kontrol Et' : 'Check Verified Updates';
+                }
+            }, 3500);
+        }
+    }
+
+    function updateServiceImage(svc) {
+        const info = (cachedImages && cachedImages[svc]) || {};
+        const targetVer = info.verified_tag || info.pinned_tag || '';
+        const msg = isTr()
+            ? `'${svc.toUpperCase()}' servisini PodMedia tarafından test edilip doğrulanmış '${targetVer}' sürümüne güncellemek istiyor musunuz?\n\nDiğer servislere dokunulmaz. Sorun olursa Gelişmiş Ayarlar'dan tek tıkla önceki sürüme dönebilirsiniz.`
+            : `Update '${svc.toUpperCase()}' to PodMedia's tested & verified '${targetVer}' release?\n\nOther services stay untouched. Rollback stays available under Advanced Settings.`;
+        if (!confirm(msg)) return;
+        if (typeof triggerAction === 'function') triggerAction('update-image', svc);
+    }
+
+    function updateAllAvailableImages() {
+        const msg = isTr()
+            ? `Doğrulanmış güncellemesi bulunan tüm aktif servisleri yeni kararlı sürümlere güncellemek istiyor musunuz?\n\nGerekirse her servis için tekil geri alma seçeneği Gelişmiş Ayarlar'da korunur.`
+            : `Update all enabled services with pending verified releases?\n\nPer-service rollback remains available inside Advanced Settings.`;
+        if (!confirm(msg)) return;
+        if (typeof triggerAction === 'function') triggerAction('update-all-images', '');
+    }
+
+    function rollbackServiceImage(svc) {
+        const info = (cachedImages && cachedImages[svc]) || {};
+        const rbTarget = (info.previous_tag && info.previous_tag !== info.active_tag)
+            ? info.previous_tag
+            : (info.pinned_tag || '');
+        const msg = isTr()
+            ? `'${svc.toUpperCase()}' servisini '${rbTarget}' sürümüne geri almak istiyor musunuz?`
+            : `Roll '${svc.toUpperCase()}' back to '${rbTarget}'?`;
+        if (!confirm(msg)) return;
+        if (typeof triggerAction === 'function') triggerAction('rollback-image', svc);
+    }
 
     function isTr() {
         return (localStorage.getItem('podmedia_lang') || 'tr') === 'tr';
@@ -79,6 +362,7 @@
         const f = data.features;
         const containers = data.containers || {};
         cachedFeatures = f;
+        cachedTraktConfigured = !!data.trakt_configured;
 
         const isJellyfin = f.media_server === 'jellyfin';
         const playerPort = isJellyfin ? '8096' : '32400';
@@ -196,6 +480,11 @@
             if (f.onboarding_completed === false) {
                 openWizard();
             }
+            fetchImageStatus();
+        } else if (cachedImages) {
+            renderImageBadges();
+        } else if (el('view-admin')?.classList.contains('active')) {
+            fetchImageStatus();
         }
     }
 
@@ -289,40 +578,116 @@
         };
     }
 
-    // ---- First-Run Onboarding Wizard (Coupled package choices, fresh installs only) ----
+    // ---- 5-Step Complete Onboarding Wizard (Preflight, Server, Storage, Modules/Creds, Finish) ----
+    const WIZARD_STEPS = 5;
+
     function syncWizardDependencies() {
         const isJellyfin = !!el('wiz-card-jellyfin')?.classList.contains('selected');
         const dlOn = !!el('wiz-downloads')?.checked;
+        const bzOn = dlOn && !!el('wiz-bazarr')?.checked;
+        const vpnOn = dlOn && !!el('wiz-vpn')?.checked;
+        const musOn = !!el('wiz-music')?.checked;
+        const vpnType = el('wiz-vpn-type')?.value || 'wireguard';
+
         setDisplay('wiz-jellyfin-creds', isJellyfin, 'flex');
+        setDisplay('wiz-plex-creds', !isJellyfin, 'flex');
         setDisplay('wiz-row-bazarr', dlOn, 'flex');
+        setDisplay('wiz-bazarr-fields', bzOn, 'flex');
         setDisplay('wiz-row-vpn', dlOn, 'flex');
+        setDisplay('wiz-vpn-fields', vpnOn, 'flex');
+        setDisplay('wiz-wg-block', vpnOn && vpnType === 'wireguard', 'grid');
+        setDisplay('wiz-ovpn-block', vpnOn && vpnType === 'openvpn', 'grid');
         setDisplay('wiz-row-jellyseerr', isJellyfin && dlOn, 'flex');
+        setDisplay('wiz-music-fields', musOn, 'flex');
+
         const musDesc = el('wiz-music-desc');
         if (musDesc) {
             if (isTr()) {
                 musDesc.innerText = isJellyfin
-                    ? 'Finamp / Jellyfin + Aurral + Slskd (FLAC keşif & indirme)'
-                    : 'Plexamp + Aurral + Slskd (FLAC keşif, puanlama & indirme)';
+                    ? 'Finamp / Jellyfin + Aurral + Slskd (FLAC keşif & kütüphane)'
+                    : 'Plexamp + Aurral + Slskd (FLAC keşif, puanlama & kütüphane)';
             } else {
                 musDesc.innerText = isJellyfin
-                    ? 'Finamp / Jellyfin + Aurral + Slskd (FLAC discovery & download)'
-                    : 'Plexamp + Aurral + Slskd (FLAC discovery, ratings & download)';
+                    ? 'Finamp / Jellyfin + Aurral + Slskd (FLAC discovery & library)'
+                    : 'Plexamp + Aurral + Slskd (FLAC discovery, ratings & library)';
             }
+        }
+    }
+
+    async function loadWizardPreflight() {
+        try {
+            const resp = await fetch('/api/onboarding/preflight');
+            const d = await resp.json();
+            const osInfo = d.os || {};
+            const rt = d.runtime || {};
+            const net = d.network || {};
+            const disk = d.disk || {};
+
+            if (el('wiz-pf-os')) el('wiz-pf-os').innerText = `${osInfo.system || '-'} ${osInfo.machine || ''}`.trim();
+            const rtReady = !!rt.installed && (rt.is_docker || !!rt.machine_running);
+            if (el('wiz-pf-runtime')) {
+                const eng = (rt.engine || 'podman').toUpperCase();
+                el('wiz-pf-runtime').innerText = rtReady
+                    ? `✓ ${eng} Ready`
+                    : (rt.installed ? `⚠ ${eng} Stopped` : `✗ ${eng} Missing`);
+            }
+            setDisplay('wiz-start-rt-btn', !!rt.installed && rt.is_podman && !rt.machine_running, 'inline-flex');
+            if (el('wiz-pf-ip')) el('wiz-pf-ip').innerText = net.lan_ip || '127.0.0.1';
+            if (el('wiz-pf-disk')) el('wiz-pf-disk').innerText = `${disk.free_gb || 0} GB Free`;
+
+            const ts = net.tailscale || {};
+            if (el('wiz-ts-status')) {
+                el('wiz-ts-status').innerText = ts.connected
+                    ? `✓ ${ts.dns_name || ts.ip}`
+                    : (ts.installed ? (isTr() ? 'Kurulu (Bağlı değil)' : 'Installed (Disconnected)') : (isTr() ? 'Kurulu değil' : 'Not installed'));
+            }
+
+            const extSel = el('wiz-ext-disk');
+            if (extSel) {
+                const localLabel = isTr() ? 'Yerel Depolama (Harici Disk Yok)' : 'Local Storage Only (No External Drive)';
+                const opts = [`<option value="">${localLabel}</option>`];
+                (d.available_drives || []).forEach(drv => {
+                    const letter = String(drv.letter || '');
+                    const lbl = String(drv.label || letter).replace(/[<>&"]/g, '');
+                    const sel = drv.is_selected ? ' selected' : '';
+                    opts.push(`<option value="${letter.replace(/"/g, '')}"${sel}>${lbl} (${letter} · ${drv.free_gb} GB / ${drv.total_gb} GB)</option>`);
+                });
+                extSel.innerHTML = opts.join('');
+            }
+        } catch (e) {
+            if (el('wiz-pf-runtime')) el('wiz-pf-runtime').innerText = 'Check failed';
+        }
+    }
+
+    async function startWizardRuntime() {
+        const btn = el('wiz-start-rt-btn');
+        if (btn) btn.disabled = true;
+        try {
+            await fetch('/api/onboarding/start-runtime', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+            await loadWizardPreflight();
+        } finally {
+            if (btn) btn.disabled = false;
         }
     }
 
     function openWizard() {
         wizardStep = 1;
         setWizardMediaServer('jellyfin');
-        if (el('wiz-downloads')) el('wiz-downloads').checked = true;
+        if (el('wiz-downloads')) el('wiz-downloads').checked = false;
         if (el('wiz-bazarr')) el('wiz-bazarr').checked = false;
         if (el('wiz-vpn')) el('wiz-vpn').checked = false;
         if (el('wiz-jellyseerr')) el('wiz-jellyseerr').checked = false;
         if (el('wiz-music')) el('wiz-music').checked = false;
         if (el('wiz-idle-exit')) el('wiz-idle-exit').checked = false;
+        if (el('wiz-autostart')) el('wiz-autostart').checked = true;
+        try {
+            const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+            if (browserTz && el('wiz-tz')) el('wiz-tz').value = browserTz;
+        } catch (e) {}
         syncWizardDependencies();
         renderWizardStep();
         el('onboarding-modal')?.classList.add('open');
+        loadWizardPreflight();
     }
 
     function closeWizard() {
@@ -336,19 +701,19 @@
     }
 
     function renderWizardStep() {
-        for (let i = 1; i <= 3; i++) {
-            const pane = el(`wiz-step-${i}`);
-            const dot = el(`wiz-dot-${i}`);
+        for (let i = 1; i <= WIZARD_STEPS; i++) {
+            const pane = document.getElementById(`wiz-step-${i}`);
+            const dot = document.getElementById(`wiz-dot-${i}`);
             if (pane) pane.style.display = (i === wizardStep) ? 'flex' : 'none';
             if (dot) dot.classList.toggle('active', i <= wizardStep);
         }
         if (el('wiz-back-btn')) el('wiz-back-btn').style.visibility = wizardStep > 1 ? 'visible' : 'hidden';
-        if (el('wiz-next-btn')) el('wiz-next-btn').style.display = wizardStep < 3 ? 'inline-flex' : 'none';
-        if (el('wiz-finish-btn')) el('wiz-finish-btn').style.display = wizardStep === 3 ? 'inline-flex' : 'none';
+        if (el('wiz-next-btn')) el('wiz-next-btn').style.display = wizardStep < WIZARD_STEPS ? 'inline-flex' : 'none';
+        if (el('wiz-finish-btn')) el('wiz-finish-btn').style.display = wizardStep === WIZARD_STEPS ? 'inline-flex' : 'none';
     }
 
     function wizardNext() {
-        if (wizardStep < 3) {
+        if (wizardStep < WIZARD_STEPS) {
             wizardStep++;
             syncWizardDependencies();
             renderWizardStep();
@@ -365,16 +730,37 @@
     async function finishWizard() {
         const ms = el('wiz-card-jellyfin')?.classList.contains('selected') ? 'jellyfin' : 'plex';
         const dlOn = !!el('wiz-downloads')?.checked;
+        const musOn = !!el('wiz-music')?.checked;
         const payload = {
             media_server: ms,
             enable_downloads: dlOn,
             enable_bazarr: dlOn && !!el('wiz-bazarr')?.checked,
             enable_vpn: dlOn && !!el('wiz-vpn')?.checked,
             enable_jellyseerr: (ms === 'jellyfin') && dlOn && !!el('wiz-jellyseerr')?.checked,
-            enable_music: !!el('wiz-music')?.checked,
+            enable_music: musOn,
             idle_exit: !!el('wiz-idle-exit')?.checked,
             jellyfin_username: (el('wiz-jf-user')?.value || 'admin').trim(),
             jellyfin_password: (el('wiz-jf-pass')?.value || 'podmedia').trim(),
+            plex_claim: (el('wiz-plex-claim')?.value || '').trim(),
+            media_dir: (el('wiz-media-dir')?.value || './media').trim(),
+            downloads_dir: (el('wiz-downloads-dir')?.value || './downloads').trim(),
+            external_disk_letter: (el('wiz-ext-disk')?.value || '').trim(),
+            disk_wake_policy: (el('wiz-disk-policy')?.value || 'media_only').trim(),
+            subtitle_languages: (el('wiz-sub-langs')?.value || 'tr,en').trim(),
+            bazarr_subdl_key: (el('wiz-bz-subdl-key')?.value || '').trim(),
+            bazarr_opensubtitles_user: (el('wiz-bz-os-user')?.value || '').trim(),
+            bazarr_opensubtitles_pass: (el('wiz-bz-os-pass')?.value || '').trim(),
+            vpn_provider: (el('wiz-vpn-provider')?.value || '').trim(),
+            vpn_type: (el('wiz-vpn-type')?.value || '').trim(),
+            vpn_countries: (el('wiz-vpn-countries')?.value || '').trim(),
+            wg_private_key: (el('wiz-wg-key')?.value || '').trim(),
+            wg_addresses: (el('wiz-wg-addr')?.value || '').trim(),
+            openvpn_user: (el('wiz-ovpn-user')?.value || '').trim(),
+            openvpn_password: (el('wiz-ovpn-pass')?.value || '').trim(),
+            slskd_username: (el('wiz-slskd-user')?.value || '').trim(),
+            slskd_password: (el('wiz-slskd-pass')?.value || '').trim(),
+            listenbrainz_token: (el('wiz-lb-token')?.value || '').trim(),
+            timezone: (el('wiz-tz')?.value || 'UTC').trim(),
         };
         const btn = el('wiz-finish-btn');
         if (btn) btn.disabled = true;
@@ -384,9 +770,13 @@
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload),
             });
+            const shouldStart = !!el('wiz-autostart')?.checked;
             closeWizard();
             if (typeof fetchStatus === 'function') fetchStatus();
             if (typeof fetchHubSummary === 'function') fetchHubSummary(true);
+            if (shouldStart && typeof triggerAction === 'function') {
+                triggerAction('start-group', 'video');
+            }
         } finally {
             if (btn) btn.disabled = false;
         }
@@ -399,6 +789,13 @@
         collectSettingsPayload,
         syncDependentSettingsVisibility,
         syncWizardDependencies,
+        startWizardRuntime,
+        fetchImageStatus,
+        renderImageBadges,
+        checkVerifiedUpdatesNow,
+        updateServiceImage,
+        updateAllAvailableImages,
+        rollbackServiceImage,
         openWizard,
         closeWizard,
         setWizardMediaServer,

@@ -2,7 +2,9 @@
 # Documentation: https://github.com/Taxel/PlexTraktSync
 #
 # First-time setup (run once in terminal while Plex is running):
-#   podman-compose -f services/tools/podman-compose.yml run --rm plextraktsync login
+#   podman-compose -f services/tools/compose.yaml run --rm plextraktsync login
+#   # or with Docker:
+#   docker compose -f services/tools/compose.yaml run --rm plextraktsync login
 
 cache:
   path: /app/config/trakt_cache

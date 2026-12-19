@@ -19,7 +19,7 @@ New-Item -ItemType Directory -Path $Staging | Out-Null
 try {
     $ServicesSrc = Join-Path $Root "services"
     Get-ChildItem -Path $ServicesSrc -Recurse -File | Where-Object {
-        $_.Name -eq "podman-compose.yml" -or $_.Name -like "*.example"
+        $_.Name -eq "compose.yaml" -or $_.Name -eq "podman-compose.yml" -or $_.Name -like "*.example"
     } | ForEach-Object {
         $Rel = $_.FullName.Substring($ServicesSrc.Length).TrimStart('\', '/')
         $Dest = Join-Path $Staging $Rel
@@ -41,6 +41,7 @@ try {
         --add-data "app\web;app\web" `
         --add-data "build\staging_services;services" `
         --add-data "config.properties.example;." `
+        --add-data "versions.json;." `
         --hidden-import "pystray._win32" `
         --hidden-import "providers.plex_provider" `
         --hidden-import "providers.jellyfin_provider" `
