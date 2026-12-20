@@ -31,6 +31,65 @@ PORT = podman_manager.PORT
 is_busy = False
 _active_tray = None
 
+MAINTENANCE_STREAM_ACTIONS = frozenset({
+    'bazarr-archive-scan',
+    'watched-cleanup',
+    'watchlist-sync',
+    'music-cleanup',
+    'music-discovery',
+})
+_maint_lock = threading.Lock()
+_maint_jobs = {}
+
+
+def get_active_maintenance_actions():
+    """Returns sorted list of maintenance actions currently running in background workers."""
+    with _maint_lock:
+        return sorted(act for act, job in _maint_jobs.items() if not job.get("done"))
+
+
+def _start_or_attach_maintenance_job(action, target):
+    """Runs a maintenance action generator in a dedicated worker thread so SSE disconnects cannot abort it."""
+    key = str(action or "").strip()
+    with _maint_lock:
+        existing = _maint_jobs.get(key)
+        if existing and not existing.get("done"):
+            return existing
+        job = {
+            "action": key,
+            "lines": [],
+            "done": False,
+            "cond": threading.Condition(),
+        }
+        _maint_jobs[key] = job
+
+    def _worker():
+        gen = None
+        try:
+            gen = get_action_generator(action, target)
+            for raw_line in gen:
+                text_line = str(raw_line or "")
+                with job["cond"]:
+                    job["lines"].append(text_line)
+                    job["cond"].notify_all()
+        except Exception as ex:
+            print(f"Maintenance worker error ({key}):", ex)
+            with job["cond"]:
+                job["lines"].append(f"[X] Operation error: {ex}\n")
+                job["cond"].notify_all()
+        finally:
+            if gen is not None:
+                try:
+                    gen.close()
+                except Exception:
+                    pass
+            with job["cond"]:
+                job["done"] = True
+                job["cond"].notify_all()
+
+    threading.Thread(target=_worker, daemon=True, name=f"podmedia-maint-{key}").start()
+    return job
+
 
 def _stop_tray_cleanly():
     """Stops pystray cleanly before process exit to avoid orphan taskbar tray icons on Windows."""
@@ -544,6 +603,7 @@ class AppHandler(BaseHTTPRequestHandler):
             transfer_state = transfer_manager.get_status()
             ms_c = podman_manager.get_active_media_server_container()
             plex_disk_mode = podman_manager.get_plex_disk_mode(containers.get(ms_c, False))
+            active_maint = get_active_maintenance_actions()
             self.send_json({
                 "app_version": app_updater.get_current_version(),
                 "containers": containers,
@@ -553,6 +613,8 @@ class AppHandler(BaseHTTPRequestHandler):
                 "network": network_watchdog.get_network_summary(),
                 "plex_disk_mode": plex_disk_mode,
                 "is_busy": is_busy,
+                "maintenance_busy": bool(active_maint),
+                "maintenance_actions": active_maint,
                 "external_disk": ext_disk,
                 "transfer": transfer_state,
                 "trakt_configured": podman_manager.is_plextraktsync_configured()
@@ -779,6 +841,60 @@ class AppHandler(BaseHTTPRequestHandler):
             threading.Thread(target=_async_quit, daemon=True).start()
 
         elif path == '/api/stream':
+            query = urllib.parse.parse_qs(parsed.query)
+            action = query.get('action', [''])[0]
+            target = query.get('target', [''])[0]
+
+            if action in MAINTENANCE_STREAM_ACTIONS:
+                if is_busy:
+                    try:
+                        self.send_response(429)
+                        self.end_headers()
+                        msg = "data: System is currently processing another operation.\n\n"
+                        self.wfile.write(msg.encode('utf-8'))
+                    except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                        pass
+                    return
+                try:
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'text/event-stream')
+                    self.send_header('Cache-Control', 'no-cache')
+                    self.send_header('Access-Control-Allow-Origin', '*')
+                    self.end_headers()
+
+                    job = _start_or_attach_maintenance_job(action, target)
+                    cursor = 0
+                    while True:
+                        with job["cond"]:
+                            while cursor >= len(job["lines"]) and not job["done"]:
+                                notified = job["cond"].wait(timeout=10.0)
+                                if not notified and cursor >= len(job["lines"]) and not job["done"]:
+                                    break
+                            batch = list(job["lines"][cursor:])
+                            cursor += len(batch)
+                            is_done = bool(job["done"])
+                            has_more = cursor < len(job["lines"])
+
+                        if batch:
+                            for line in batch:
+                                formatted = line.replace('\n', '\ndata: ')
+                                self.wfile.write(f"data: {formatted}\n\n".encode('utf-8'))
+                            self.wfile.flush()
+                        elif not is_done:
+                            self.wfile.write(b": keepalive\n\n")
+                            self.wfile.flush()
+
+                        if is_done and not has_more:
+                            break
+
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    self.wfile.flush()
+                except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                    pass
+                except Exception as e:
+                    print("Maintenance SSE streaming error:", e)
+                return
+
             if is_busy:
                 try:
                     self.send_response(429)
@@ -791,16 +907,13 @@ class AppHandler(BaseHTTPRequestHandler):
 
             is_busy = True
             need_restart = False
+            generator = None
             try:
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/event-stream')
                 self.send_header('Cache-Control', 'no-cache')
                 self.send_header('Access-Control-Allow-Origin', '*')
                 self.end_headers()
-
-                query = urllib.parse.parse_qs(parsed.query)
-                action = query.get('action', [''])[0]
-                target = query.get('target', [''])[0]
 
                 generator = get_action_generator(action, target)
                 for line in generator:
@@ -819,6 +932,11 @@ class AppHandler(BaseHTTPRequestHandler):
                 print("SSE Streaming error:", e)
             finally:
                 is_busy = False
+                if generator is not None:
+                    try:
+                        generator.close()
+                    except Exception:
+                        pass
             if need_restart:
                 _schedule_web_self_restart(self.server)
 

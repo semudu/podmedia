@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 import configparser
 import json
@@ -78,6 +79,8 @@ MEDIA_SERVER_EXTERNAL_CONTAINERS = {
     'media_center_plex',
     'media_center_jellyfin',
 }
+
+VIDEO_EXTERNAL_CONTAINERS = set(EXTERNAL_DISK_CONTAINERS)
 
 _disk_info_cache_lock = threading.Lock()
 _disk_pending_cache = {"ts": 0.0, "movies_gb": 0.0, "series_gb": 0.0, "total_gb": 0.0}
@@ -564,6 +567,51 @@ def get_container_states(max_age=0.0):
     return states, groups
 
 
+def _drain_stub_to_external(active_disk):
+    """Rescues any files accidentally written into media_external_stub back to the external disk."""
+    if not active_disk or not active_disk.get("connected"):
+        return 0
+    stub_abs = os.path.abspath(os.path.join(project_root, MEDIA_STUB_DIR))
+    pairs = [
+        (os.path.join(stub_abs, "movies"), active_disk.get("movies_path")),
+        (os.path.join(stub_abs, "series"), active_disk.get("series_path")),
+    ]
+    moved = 0
+    temp_suffixes = (".part", ".tmp", ".!qb")
+    for src_root, dst_root in pairs:
+        if not dst_root or not os.path.isdir(src_root) or not os.path.exists(dst_root):
+            continue
+        for cur_root, _, files in os.walk(src_root, topdown=False):
+            rel_dir = os.path.relpath(cur_root, src_root)
+            for fname in files:
+                if fname.lower().endswith(temp_suffixes):
+                    continue
+                src_file = os.path.join(cur_root, fname)
+                if not os.path.isfile(src_file):
+                    continue
+                target_dir = dst_root if rel_dir in (".", "") else os.path.join(dst_root, rel_dir)
+                os.makedirs(target_dir, exist_ok=True)
+                dst_file = os.path.join(target_dir, fname)
+                try:
+                    src_size = os.path.getsize(src_file)
+                    if os.path.exists(dst_file) and os.path.getsize(dst_file) >= src_size:
+                        os.remove(src_file)
+                        continue
+                    shutil.copy2(src_file, dst_file)
+                    if os.path.exists(dst_file) and os.path.getsize(dst_file) == src_size:
+                        os.remove(src_file)
+                        moved += 1
+                except Exception as ex:
+                    print(f"Warning draining stub file {src_file} -> {dst_file}: {ex}")
+            if cur_root != src_root:
+                try:
+                    if not os.listdir(cur_root):
+                        os.rmdir(cur_root)
+                except Exception:
+                    pass
+    return moved
+
+
 def ensure_external_mounts(use_external_disk=True, target_containers=None):
     """Ensures external drive mounts match requested mode (real external disk vs disk-free stub).
     Removes and forces recreation of target containers whose existing mount binding differs."""
@@ -573,6 +621,7 @@ def ensure_external_mounts(use_external_disk=True, target_containers=None):
         os.makedirs(os.path.join(stub_abs, 'movies'), exist_ok=True)
         os.makedirs(os.path.join(stub_abs, 'series'), exist_ok=True)
 
+        active = None
         vm_remounted = False
         if use_external_disk:
             if os.name == 'nt' and policy != 'manual':
@@ -628,6 +677,10 @@ def ensure_external_mounts(use_external_disk=True, target_containers=None):
                     container_runtime.remove_container(cname, force=True)
                     clear_mount_mode_cache(cname)
                     container_runtime.clear_running_cache()
+        if use_external_disk and active and active.get("connected"):
+            rescued = _drain_stub_to_external(active)
+            if rescued:
+                yield f"[i] Rescued {rescued} stranded file(s) from stub to external disk.\n"
     except Exception as e:
         print("Error ensuring external mounts:", e)
 
@@ -640,8 +693,7 @@ def reconcile_modes(active_modes):
     normalized = {normalize_mode(m) for m in (active_modes or set()) if normalize_mode(m) in enabled_set}
     target_containers, needs_disk = compute_target_for_modes(normalized)
     policy = get_disk_wake_policy()
-    ms_use_ext = needs_disk or (policy == 'always' and bool(target_containers))
-    tools_use_ext = (policy == 'always' and bool(target_containers))
+    use_ext = needs_disk or (policy == 'always' and bool(target_containers))
 
     for m in VALID_MODES:
         if m in normalized:
@@ -666,15 +718,12 @@ def reconcile_modes(active_modes):
             for log in run_command_generator(f'{rt_cli} stop {c}'):
                 yield log
 
-    # Only media servers (Plex/Jellyfin) follow Video mode's external disk binding;
-    # radarr/sonarr/bazarr remain stable in stub mode unless wake policy is 'always'.
-    ms_ext_targets = target_containers & MEDIA_SERVER_EXTERNAL_CONTAINERS
-    if ms_ext_targets:
-        for log in ensure_external_mounts(use_external_disk=ms_use_ext, target_containers=ms_ext_targets):
-            yield log
-    tool_ext_targets = target_containers & (EXTERNAL_DISK_CONTAINERS - MEDIA_SERVER_EXTERNAL_CONTAINERS)
-    if tool_ext_targets:
-        for log in ensure_external_mounts(use_external_disk=tools_use_ext, target_containers=tool_ext_targets):
+    # Media servers (Plex/Jellyfin) and disk-aware tools (Bazarr, Radarr, Sonarr) share Video mode's
+    # external disk binding so downloads import to the live archive when Video is awake and return cleanly
+    # to stub mode (0 RPM HDD sleep) whenever Video is off (unless wake policy is 'always').
+    ext_targets = target_containers & EXTERNAL_DISK_CONTAINERS
+    if ext_targets:
+        for log in ensure_external_mounts(use_external_disk=use_ext, target_containers=ext_targets):
             yield log
 
     for log in ensure_network():
@@ -682,8 +731,7 @@ def reconcile_modes(active_modes):
 
     running_now, _ = get_container_states()
     services_dir = os.path.join(project_root, 'services')
-    force_stub = not ms_use_ext
-    tools_force_stub = not tools_use_ext
+    force_stub = not use_ext
 
     if 'media_center_plex' in target_containers and not running_now.get('media_center_plex', False):
         mode_note = "disk-free stub mode for Plexamp" if force_stub else "external archive mode"
@@ -737,7 +785,7 @@ def reconcile_modes(active_modes):
             yield "[!] VPN etkin fakat services/tools/vpn/.env içinde WireGuard/OpenVPN bilgileri henüz tanımlanmamış!\n"
         yield "[+] Starting Gluetun VPN sidecar...\n"
         vpn_dir = os.path.join(services_dir, 'tools', 'vpn')
-        for log in run_command_generator(container_runtime.compose_up_cmd('gluetun', cwd=vpn_dir), cwd=vpn_dir, force_stub=tools_force_stub):
+        for log in run_command_generator(container_runtime.compose_up_cmd('gluetun', cwd=vpn_dir), cwd=vpn_dir, force_stub=force_stub):
             yield log
         time.sleep(2)
 
@@ -759,28 +807,34 @@ def reconcile_modes(active_modes):
     if use_vpn_for_qbit and 'media_center_qbittorrent' in target_containers and not running_now.get('media_center_qbittorrent', False):
         yield "[+] Starting qBittorrent inside Gluetun VPN network namespace...\n"
         vpn_dir = os.path.join(services_dir, 'tools', 'vpn')
-        for log in run_command_generator(container_runtime.compose_up_cmd('qbittorrent', cwd=vpn_dir), cwd=vpn_dir, force_stub=tools_force_stub):
+        for log in run_command_generator(container_runtime.compose_up_cmd('qbittorrent', cwd=vpn_dir), cwd=vpn_dir, force_stub=force_stub):
             yield log
 
+    started_tools = []
     if tools_to_start:
         tools_str = " ".join(tools_to_start)
         yield f"[+] Starting tools: {tools_str}...\n"
         tools_dir = os.path.join(services_dir, 'tools')
-        for log in run_command_generator(container_runtime.compose_up_cmd(tools_to_start, cwd=tools_dir), cwd=tools_dir, force_stub=tools_force_stub):
+        for log in run_command_generator(container_runtime.compose_up_cmd(tools_to_start, cwd=tools_dir), cwd=tools_dir, force_stub=force_stub):
             yield log
-        bs_targets = set(tools_to_start) | ({'qbittorrent'} if use_vpn_for_qbit else set())
+        started_tools.extend(tools_to_start)
+
+    if started_tools:
+        container_runtime.clear_running_cache()
+        clear_mount_mode_cache()
+        bs_targets = set(started_tools) | ({'qbittorrent'} if use_vpn_for_qbit else set())
         if bs_targets & {'radarr', 'sonarr', 'prowlarr', 'bazarr', 'jellyseerr'}:
             try:
                 import bootstrapper
                 bootstrapper.run_auto_bootstrap(async_mode=True, targets=bs_targets, wait_seconds=40)
             except Exception:
                 pass
-        if 'radarr' in tools_to_start or 'sonarr' in tools_to_start:
+        if 'radarr' in started_tools or 'sonarr' in started_tools:
             try:
                 import media_watcher
-                if 'radarr' in tools_to_start and 'sonarr' in tools_to_start:
+                if 'radarr' in started_tools and 'sonarr' in started_tools:
                     media_watcher.trigger_import_list_sync_on_startup('both')
-                elif 'radarr' in tools_to_start:
+                elif 'radarr' in started_tools:
                     media_watcher.trigger_import_list_sync_on_startup('radarr')
                 else:
                     media_watcher.trigger_import_list_sync_on_startup('sonarr')
@@ -936,6 +990,8 @@ def start_single_app(app_name):
     if cname in EXTERNAL_DISK_CONTAINERS:
         if app_name in ('plex', 'jellyfin'):
             use_ext = True
+        elif app_name in ('radarr', 'sonarr', 'bazarr'):
+            use_ext = (get_disk_wake_policy() == 'always') or (get_plex_disk_mode() == 'external')
         else:
             use_ext = (get_disk_wake_policy() == 'always')
         for log in ensure_external_mounts(use_external_disk=use_ext, target_containers={cname}):

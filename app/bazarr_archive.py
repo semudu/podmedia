@@ -125,16 +125,21 @@ def _read_bazarr_api_key():
     return ""
 
 
-def is_bazarr_mounted_to_external_disk():
-    """Returns True if media_center_bazarr currently binds a real external drive rather than stub."""
+def get_bazarr_mount_state():
+    """Returns 'external', 'stub', or 'unknown' (when inspect times out or container is missing)."""
     try:
         import container_runtime
         mounts_str = container_runtime.inspect_format("media_center_bazarr", "{{range .Mounts}}{{.Source}} {{end}}")
         if not mounts_str:
-            return False
-        return "media_external_stub" not in mounts_str
+            return "unknown"
+        return "stub" if "media_external_stub" in mounts_str else "external"
     except Exception:
-        return False
+        return "unknown"
+
+
+def is_bazarr_mounted_to_external_disk():
+    """Returns True if media_center_bazarr currently binds a real external drive rather than stub."""
+    return get_bazarr_mount_state() == "external"
 
 
 def is_bazarr_mount_healthy_external():
@@ -335,7 +340,7 @@ def set_bazarr_archive_excluded(exclude=True, trigger_sync=True):
             headers={"X-API-KEY": bazarr_key, "Content-Type": "application/x-www-form-urlencoded"},
             method="POST",
         )
-        urllib.request.urlopen(post_req, timeout=8).close()
+        urllib.request.urlopen(post_req, timeout=25).close()
 
         if trigger_sync:
             for tid in ("update_movies", "update_series"):
@@ -491,6 +496,151 @@ def _get_active_bazarr_jobs(bazarr_key):
         j for j in rows
         if str(j.get("status") or "").strip().lower() in ("running", "pending")
     ]
+
+
+def _pick_translation_source_sub(subtitles, src_lang):
+    """Selects the best external text or non-bitmap embedded subtitle matching src_lang."""
+    candidates = [
+        s for s in (subtitles or [])
+        if isinstance(s, dict) and str(s.get("code2") or "").strip().lower() == src_lang
+    ]
+    if not candidates:
+        return None
+    ext = [
+        s for s in candidates
+        if str(s.get("path") or "").strip().lower().endswith((".srt", ".ass", ".ssa", ".vtt"))
+    ]
+    if ext:
+        ext.sort(key=lambda s: (bool(s.get("forced")), bool(s.get("hi"))))
+        return ("external", ext[0])
+    emb = [
+        s for s in candidates
+        if (not str(s.get("path") or "").strip()) and s.get("id") is not None and s.get("embedded_track_id") is not None
+    ]
+    if emb:
+        emb.sort(key=lambda s: (bool(s.get("forced")), bool(s.get("hi"))))
+        return ("embedded", emb[0])
+    return None
+
+
+def _queue_fallback_translations_in_bazarr(bazarr_key, max_batch=6):
+    """Queues Bazarr fallback translations for archive movies/episodes missing the target language
+    that already have an external or embedded source-language subtitle."""
+    if not bazarr_key or max_batch <= 0:
+        return []
+    hdrs = {"X-API-KEY": bazarr_key, "Accept": "application/json"}
+    try:
+        sys_settings = _http_json("http://127.0.0.1:6767/api/system/settings", headers=hdrs, timeout=8) or {}
+    except Exception:
+        return []
+    trans_cfg = sys_settings.get("translator") or {}
+    if not bool(trans_cfg.get("translate_fallback_enabled")):
+        return []
+    src_lang = str(trans_cfg.get("translate_fallback_source_language") or "en").strip().lower() or "en"
+
+    queued = []
+
+    def _pick_target_lang(missing_list):
+        candidates = [
+            m for m in (missing_list or [])
+            if isinstance(m, dict) and str(m.get("code2") or "").strip().lower() not in ("", src_lang)
+        ]
+        if not candidates:
+            return ""
+        candidates.sort(key=lambda m: (bool(m.get("forced")), bool(m.get("hi"))))
+        return str(candidates[0].get("code2") or "").strip().lower()
+
+    # 1. Wanted Movies
+    try:
+        m_wanted = _http_json("http://127.0.0.1:6767/api/movies/wanted?length=200", headers=hdrs, timeout=10) or {}
+        for row in (m_wanted.get("data") or []):
+            if len(queued) >= max_batch:
+                break
+            if not isinstance(row, dict):
+                continue
+            rad_id = row.get("radarrId")
+            target_lang = _pick_target_lang(row.get("missing_subtitles"))
+            if rad_id is None or not target_lang:
+                continue
+            try:
+                m_det = _http_json(f"http://127.0.0.1:6767/api/movies?radarrid[]={int(rad_id)}", headers=hdrs, timeout=8) or {}
+                m_rows = m_det.get("data") or []
+                picked = _pick_translation_source_sub((m_rows[0] or {}).get("subtitles") if m_rows else [], src_lang)
+                if not picked:
+                    continue
+                kind, sub_obj = picked
+                params = {
+                    "action": "translate",
+                    "language": target_lang,
+                    "type": "movie",
+                    "id": int(rad_id),
+                    "forced": "False",
+                    "hi": "False",
+                }
+                if kind == "external":
+                    params["path"] = str(sub_obj["path"])
+                else:
+                    params["subtitles_id"] = int(sub_obj["id"])
+                _trigger_bazarr_subtitle_sync(bazarr_key, params)
+                queued.append({"type": "movie", "id": int(rad_id), "language": target_lang, "source": kind})
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+    # 2. Wanted Episodes
+    if len(queued) < max_batch:
+        try:
+            e_wanted = _http_json("http://127.0.0.1:6767/api/episodes/wanted?length=200", headers=hdrs, timeout=10) or {}
+            ep_cache = {}
+            for row in (e_wanted.get("data") or []):
+                if len(queued) >= max_batch:
+                    break
+                if not isinstance(row, dict):
+                    continue
+                sid = row.get("sonarrSeriesId")
+                eid = row.get("sonarrEpisodeId")
+                target_lang = _pick_target_lang(row.get("missing_subtitles"))
+                if sid is None or eid is None or not target_lang:
+                    continue
+                try:
+                    sid_int = int(sid)
+                    eid_int = int(eid)
+                    if sid_int not in ep_cache:
+                        ep_det = _http_json(
+                            f"http://127.0.0.1:6767/api/episodes?seriesid[]={sid_int}",
+                            headers=hdrs,
+                            timeout=10,
+                        ) or {}
+                        ep_cache[sid_int] = {
+                            int(e.get("sonarrEpisodeId")): (e.get("subtitles") or [])
+                            for e in (ep_det.get("data") or [])
+                            if isinstance(e, dict) and e.get("sonarrEpisodeId") is not None
+                        }
+                    picked = _pick_translation_source_sub(ep_cache.get(sid_int, {}).get(eid_int, []), src_lang)
+                    if not picked:
+                        continue
+                    kind, sub_obj = picked
+                    params = {
+                        "action": "translate",
+                        "language": target_lang,
+                        "type": "episode",
+                        "id": eid_int,
+                        "forced": "False",
+                        "hi": "False",
+                    }
+                    if kind == "external":
+                        params["path"] = str(sub_obj["path"])
+                    else:
+                        params["subtitles_id"] = int(sub_obj["id"])
+                    _trigger_bazarr_subtitle_sync(bazarr_key, params)
+                    queued.append({"type": "episode", "id": eid_int, "language": target_lang, "source": kind})
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
+    return queued
 
 
 def _wait_for_bazarr_jobs_queue(bazarr_key, deadline, poll_interval=5.0, settle_grace=4.0):
@@ -653,15 +803,16 @@ def _list_disk_sidecars(video_host_path):
     return out
 
 
-def _trigger_bazarr_subtitle_sync(bazarr_key, params):
+def _trigger_bazarr_subtitle_sync(bazarr_key, params, timeout=None):
     qs = urllib.parse.urlencode(params)
+    eff_timeout = float(timeout) if timeout is not None else (120.0 if params.get("action") == "translate" else 20.0)
     req = urllib.request.Request(
         f"http://127.0.0.1:6767/api/subtitles?{qs}",
         data=b"",
         headers={"X-API-KEY": bazarr_key, "Accept": "application/json"},
         method="PATCH",
     )
-    with urllib.request.urlopen(req, timeout=15) as resp:
+    with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
         return int(getattr(resp, "status", 200))
 
 
@@ -853,7 +1004,7 @@ def sync_new_subtitles_to_plex(since_iso=None, refresh_wait=2.5, full_audit=True
                                    MAX(h.timestamp) AS ts
                             FROM table_history_movie h
                             JOIN table_movies m ON m.radarrId = h.radarrId
-                            WHERE h.action IN (1, 2, 3, 5) AND h.timestamp > ?
+                            WHERE h.action IN (1, 2, 3, 5, 6) AND h.timestamp > ?
                             GROUP BY m.radarrId
                             ORDER BY ts ASC
                             """,
@@ -869,7 +1020,7 @@ def sync_new_subtitles_to_plex(since_iso=None, refresh_wait=2.5, full_audit=True
                             FROM table_history h
                             JOIN table_shows s ON s.sonarrSeriesId = h.sonarrSeriesId
                             JOIN table_episodes e ON e.sonarrEpisodeId = h.sonarrEpisodeId
-                            WHERE h.action IN (1, 2, 3, 5) AND h.timestamp > ?
+                            WHERE h.action IN (1, 2, 3, 5, 6) AND h.timestamp > ?
                             GROUP BY e.sonarrEpisodeId
                             ORDER BY ts ASC
                             """,
@@ -1221,294 +1372,332 @@ def run_archive_subtitle_scan_gen(force=False, poll_interval=5.0, max_wait=MAX_S
     temp_started = set()
     bazarr_was_running = False
     disk_was_connected = False
+    video_was_active = False
+    cleanup_done = False
     bazarr_key = ""
     status_label = "error"
     summary_msg = ""
     err_msg = ""
 
     try:
-        running = container_runtime.list_running_containers("media_center_")
-        bazarr_was_running = ("media_center_bazarr" in running)
-        active_disk = disk_manager.get_active_disk()
-        disk_was_connected = bool(active_disk and active_disk.get("connected"))
-        video_ext_containers = [
-            c for c in podman_manager.get_containers_using_external_disk(running_names=running)
-            if c in ("media_center_plex", "media_center_jellyfin")
-        ]
-
-        yield "[*] Harici arşiv diski Bazarr altyazı bakımı için kontrol ediliyor...\n"
-        if not disk_was_connected:
-            if disk_manager.wake_all_external_drives():
-                yield "[+] Harici arşiv diski uyandırılıyor...\n"
-                wake_step = min(1.0, max(0.01, float(poll_interval)))
-                wake_deadline = time.time() + 8.0
-                while time.time() < wake_deadline:
-                    active_disk = disk_manager.get_active_disk()
-                    if active_disk and active_disk.get("connected") and active_disk.get("letter"):
-                        break
-                    time.sleep(min(wake_step, max(0.01, wake_deadline - time.time())))
-                else:
-                    active_disk = disk_manager.get_active_disk()
-
-        if not (active_disk and active_disk.get("connected") and active_disk.get("letter")):
-            status_label = "skipped"
-            summary_msg = "Harici arşiv diski takılı değil; tarama atlandı."
-            yield f"[!] {summary_msg}\n"
-            return
-
-        for log in podman_manager.ensure_podman_machine():
-            yield log
-        for log in podman_manager.ensure_network():
-            yield log
-
-        services_dir = os.path.join(PROJECT_ROOT, "services")
-        tools_dir = os.path.join(services_dir, "tools")
-
-        # Prepare Radarr/Sonarr (stub when Video mode is off) and auto-heal crashed containers
-        for log in _ensure_arr_services_ready(
-            running,
-            tools_dir,
-            temp_started,
-            keep_external_arr=bool(video_ext_containers),
-            poll_interval=poll_interval,
-        ):
-            yield log
-
-        # Bind Bazarr to the real external disk in the VM without keeping stale DrvFs mounts
-        for log in podman_manager.ensure_external_mounts(use_external_disk=True, target_containers={"media_center_bazarr"}):
-            yield log
-
-        need_bazarr_recreate = (
-            (not bazarr_was_running)
-            or (not disk_was_connected)
-            or (not is_bazarr_mount_healthy_external())
-        )
-        if need_bazarr_recreate:
-            if bazarr_was_running:
-                yield "[i] Bazarr harici arşiv diskiyle yeniden bağlanıyor...\n"
-                container_runtime.remove_container("media_center_bazarr", force=True)
-            else:
-                yield "[+] Bazarr harici arşiv diskiyle başlatılıyor...\n"
-            for log in podman_manager.run_command_generator(
-                container_runtime.compose_up_cmd("bazarr", cwd=tools_dir),
-                cwd=tools_dir,
-                force_stub=False,
-            ):
-                yield log
-
-        bootstrapper._wait_for_http("http://127.0.0.1:6767/", max_wait=45)
-        if not is_bazarr_mount_healthy_external():
-            err_msg = "Bazarr harici arşiv klasörlerine (/movies_external, /series_external) erişemiyor."
-            yield f"[X] {err_msg}\n"
-            return
-
-        bazarr_key = _read_bazarr_api_key()
-        if not bazarr_key:
-            err_msg = "Bazarr API anahtarı bulunamadı."
-            yield f"[X] {err_msg}\n"
-            return
-
-        yield "[*] Radarr/Sonarr arşiv etiketleri eşitleniyor (podmedia-archived)...\n"
-        arr_res = sync_archive_tags_in_arr()
-        yield "[*] Bazarr arşiv kapsamı geçici olarak açılıyor...\n"
-        set_bazarr_archive_excluded(exclude=False, trigger_sync=False)
-
-        available_tasks = set()
+        aborted_early = False
         try:
-            task_rows, _ = _read_tasks_snapshot(bazarr_key)
-            available_tasks = {tid for tid in (_task_id(t) for t in task_rows) if tid}
-        except Exception:
-            available_tasks = set()
-
-        deadline = time.time() + max(10.0, float(max_wait))
-        executed_tasks = []
-        timed_out = False
-
-        # Stage 1: Sync Radarr/Sonarr libraries & refresh health status
-        stage1_ids = [tid for tid in ("update_movies", "update_series", "check_health") if (not available_tasks or tid in available_tasks)]
-        if stage1_ids:
-            yield f"[*] Aşama 1/3: Radarr/Sonarr kütüphanesi & sağlık kontrolü ({', '.join(stage1_ids)})...\n"
-            trig1, fin1, errs1 = _run_task_stage(
-                bazarr_key,
-                stage1_ids,
-                available_tasks,
-                min(deadline, time.time() + 180.0),
-                poll_interval=poll_interval,
-            )
-            executed_tasks.extend(trig1)
-            for err in errs1:
-                yield f"[!] Görev uyarısı ({err})\n"
-            if not fin1:
-                timed_out = True
-
-        # Stage 2: Index existing subtitles on external disk before searching for missing ones
-        stage2_candidates = ("movies_full_scan_subtitles", "series_full_scan_subtitles")
-        stage2_ids = [tid for tid in stage2_candidates if (not available_tasks or tid in available_tasks)]
-        if stage2_ids and not timed_out and time.time() < deadline:
-            yield f"[*] Aşama 2/3: Harici diskteki mevcut altyazılar indeksleniyor ({', '.join(stage2_ids)})...\n"
-            trig2, fin2, errs2 = _run_task_stage(
-                bazarr_key,
-                stage2_ids,
-                available_tasks,
-                min(deadline, time.time() + 300.0),
-                poll_interval=poll_interval,
-            )
-            executed_tasks.extend(trig2)
-            for err in errs2:
-                yield f"[!] Görev uyarısı ({err})\n"
-            if not fin2:
-                timed_out = True
-
-        # Stage 3: Search missing archive subtitles & upgrade existing ones
-        stage3_candidates = (
-            "wanted_search_missing_subtitles_movies",
-            "wanted_search_missing_subtitles_series",
-            "search_wanted_subtitles",
-            "upgrade_subtitles",
-        )
-        stage3_ids = [tid for tid in stage3_candidates if tid in available_tasks] if available_tasks else [
-            "wanted_search_missing_subtitles_movies",
-            "wanted_search_missing_subtitles_series",
-        ]
-        if stage3_ids and not timed_out and time.time() < deadline:
-            yield f"[+] Aşama 3/3: Eksik & yükseltilebilir arşiv altyazıları aranıyor/senkronize ediliyor ({', '.join(stage3_ids)})...\n"
-            trig3, fin3, errs3 = _run_task_stage(
-                bazarr_key,
-                stage3_ids,
-                available_tasks,
-                deadline,
-                poll_interval=poll_interval,
-            )
-            executed_tasks.extend(trig3)
-            for err in errs3:
-                yield f"[!] Görev uyarısı ({err})\n"
-            if not fin3:
-                timed_out = True
-
-        # Wait for Bazarr's async jobs_queue (ffsubsync workers spawned by Stage 3 downloads) before restoring stub
-        if not timed_out and time.time() < deadline:
-            try:
-                queued_jobs = _get_active_bazarr_jobs(bazarr_key)
-            except Exception:
-                queued_jobs = []
-            if queued_jobs:
-                yield f"[*] Kuyruktaki Bazarr/ffsubsync senkronizasyon işlerinin bitmesi bekleniyor ({len(queued_jobs)} iş)...\n"
-            if not _wait_for_bazarr_jobs_queue(bazarr_key, deadline, poll_interval=poll_interval):
-                timed_out = True
-
-        # Stage 4: Catch-up ffsubsync for previously downloaded archive subtitles with score <= 96% that were never synced
-        if (not timed_out) and ((deadline - time.time()) > 60 or float(max_wait) < 60):
-            try:
-                catchup = _queue_unsynced_subtitles_in_bazarr(bazarr_key, max_batch=8)
-            except Exception:
-                catchup = []
-            if catchup:
-                yield f"[+] Aşama 4/4: Senkronize edilmemiş arşiv altyazıları hizalanıyor ({len(catchup)} öğe)...\n"
-                if not _wait_for_bazarr_jobs_queue(bazarr_key, deadline, poll_interval=poll_interval):
-                    timed_out = True
-
-        if not timed_out and time.time() < deadline and (not available_tasks or "check_health" in available_tasks):
-            try:
-                _trigger_bazarr_task(bazarr_key, "check_health")
-            except Exception:
-                pass
-
-        if "media_center_plex" in container_runtime.list_running_containers("media_center_"):
-            try:
-                sub_sync_res = sync_new_subtitles_to_plex(
-                    refresh_wait=min(2.5, max(0.05, float(poll_interval) * 2.0)),
-                    full_audit=True,
-                )
-                tot_ref = int(sub_sync_res.get("refreshed_movies", 0)) + int(sub_sync_res.get("refreshed_episodes", 0))
-                switched_cnt = int(sub_sync_res.get("switched_streams", 0))
-                if tot_ref > 0 or switched_cnt > 0:
-                    yield f"[*] Plex altyazı listesi güncellendi ({tot_ref} öğe yenilendi, {switched_cnt} yerel altyazı seçildi).\n"
-            except Exception:
-                pass
-
-        if timed_out:
-            yield "[!] Bazarr taraması zaman sınırına ulaştı; güvenli kapanış uygulanıyor.\n"
-
-        status_label = "ok"
-        summary_msg = (
-            f"Arşiv bakımı tamamlandı ({len(executed_tasks)} görev · Radarr +{arr_res['radarr_tagged']}, Sonarr +{arr_res['sonarr_tagged']})."
-        )
-        yield f"[✓] {summary_msg}\n"
-
-    except Exception as exc:
-        err_msg = str(exc)
-        status_label = "error"
-        yield f"[X] Bazarr arşiv bakımı hatası: {err_msg}\n"
-    finally:
-        try:
-            running_now = container_runtime.list_running_containers("media_center_")
-            cur_other_ext = [
-                c for c in podman_manager.get_containers_using_external_disk(running_names=running_now)
-                if c != "media_center_bazarr"
+            running = container_runtime.list_running_containers("media_center_")
+            bazarr_was_running = ("media_center_bazarr" in running)
+            active_disk = disk_manager.get_active_disk()
+            disk_was_connected = bool(active_disk and active_disk.get("connected"))
+            video_ext_containers = [
+                c for c in podman_manager.get_containers_using_external_disk(running_names=running)
+                if c in ("media_center_plex", "media_center_jellyfin")
             ]
-            policy = podman_manager.get_disk_wake_policy()
-            tools_dir = os.path.join(PROJECT_ROOT, "services", "tools")
+            video_was_active = bool(video_ext_containers)
 
-            if not cur_other_ext:
-                try:
-                    set_bazarr_archive_excluded(exclude=True, trigger_sync=True)
-                    if bazarr_key:
-                        sync_wait = min(8.0, max(float(poll_interval) * 2.0, 0.05))
-                        _wait_for_bazarr_tasks(
-                            bazarr_key,
-                            ("update_movies", "update_series"),
-                            time.time() + sync_wait,
-                            poll_interval=poll_interval,
-                            startup_grace=min(2.0, sync_wait),
-                        )
-                except Exception:
-                    pass
+            yield "[*] Harici arşiv diski Bazarr altyazı bakımı için kontrol ediliyor...\n"
+            if not disk_was_connected:
+                if disk_manager.wake_all_external_drives():
+                    yield "[+] Harici arşiv diski uyandırılıyor...\n"
+                    wake_step = min(1.0, max(0.01, float(poll_interval)))
+                    wake_deadline = time.time() + 8.0
+                    while time.time() < wake_deadline:
+                        active_disk = disk_manager.get_active_disk()
+                        if active_disk and active_disk.get("connected") and active_disk.get("letter"):
+                            break
+                        time.sleep(min(wake_step, max(0.01, wake_deadline - time.time())))
+                    else:
+                        active_disk = disk_manager.get_active_disk()
 
-                if bazarr_was_running:
-                    yield "[-] Bazarr disk-dostu (stub) moda döndürülüyor...\n"
-                    container_runtime.remove_container("media_center_bazarr", force=True)
+            if not (active_disk and active_disk.get("connected") and active_disk.get("letter")):
+                status_label = "skipped"
+                summary_msg = "Harici arşiv diski takılı değil; tarama atlandı."
+                yield f"[!] {summary_msg}\n"
+                aborted_early = True
+
+            if not aborted_early:
+                for log in podman_manager.ensure_podman_machine():
+                    yield log
+                for log in podman_manager.ensure_network():
+                    yield log
+
+                services_dir = os.path.join(PROJECT_ROOT, "services")
+                tools_dir = os.path.join(services_dir, "tools")
+                keep_external_arr = bool(video_ext_containers) or (podman_manager.get_disk_wake_policy() == "always")
+
+                # Prepare Radarr/Sonarr (stub when Video mode is off) and auto-heal crashed containers
+                for log in _ensure_arr_services_ready(
+                    running,
+                    tools_dir,
+                    temp_started,
+                    keep_external_arr=keep_external_arr,
+                    poll_interval=poll_interval,
+                ):
+                    yield log
+
+                # Bind Bazarr to the real external disk in the VM without keeping stale DrvFs mounts
+                for log in podman_manager.ensure_external_mounts(use_external_disk=True, target_containers={"media_center_bazarr"}):
+                    yield log
+
+                need_bazarr_recreate = (
+                    (not bazarr_was_running)
+                    or (not disk_was_connected)
+                    or (not is_bazarr_mount_healthy_external())
+                )
+                if need_bazarr_recreate:
+                    if bazarr_was_running:
+                        yield "[i] Bazarr harici arşiv diskiyle yeniden bağlanıyor...\n"
+                        container_runtime.remove_container("media_center_bazarr", force=True)
+                    else:
+                        yield "[+] Bazarr harici arşiv diskiyle başlatılıyor...\n"
                     for log in podman_manager.run_command_generator(
                         container_runtime.compose_up_cmd("bazarr", cwd=tools_dir),
                         cwd=tools_dir,
-                        force_stub=True,
+                        force_stub=False,
                     ):
                         yield log
-                elif "media_center_bazarr" in container_runtime.list_running_containers("media_center_"):
-                    yield "[-] Geçici Bazarr konteyneri kapatılıyor...\n"
-                    container_runtime.stop_containers(["media_center_bazarr"], timeout_sec=8)
 
-                if temp_started:
-                    still_up = sorted(c for c in temp_started if c in container_runtime.list_running_containers("media_center_"))
-                    if still_up:
-                        yield f"[-] Geçici servisler kapatılıyor: {', '.join(still_up)}...\n"
-                        container_runtime.stop_containers(still_up, timeout_sec=10)
+                bootstrapper._wait_for_http("http://127.0.0.1:6767/", max_wait=45)
+                if not is_bazarr_mount_healthy_external():
+                    err_msg = "Bazarr harici arşiv klasörlerine (/movies_external, /series_external) erişemiyor."
+                    yield f"[X] {err_msg}\n"
+                    aborted_early = True
 
-                should_sleep = (not disk_was_connected) or (policy == "media_only")
-                if should_sleep and (not podman_manager.get_containers_using_external_disk()) and (not transfer_manager.get_status().get("active")):
-                    for log in podman_manager.release_external_mounts_with_logs(power_down=True):
-                        yield log
-                else:
-                    yield "[i] Harici disk mevcut ayar/durum nedeniyle açık bırakıldı.\n"
+            if not aborted_early:
+                bazarr_key = _read_bazarr_api_key()
+                if not bazarr_key:
+                    err_msg = "Bazarr API anahtarı bulunamadı."
+                    yield f"[X] {err_msg}\n"
+                    aborted_early = True
+
+            if not aborted_early:
+                yield "[*] Radarr/Sonarr arşiv etiketleri eşitleniyor (podmedia-archived)...\n"
+                arr_res = sync_archive_tags_in_arr()
+                yield "[*] Bazarr arşiv kapsamı geçici olarak açılıyor...\n"
+                set_bazarr_archive_excluded(exclude=False, trigger_sync=False)
+
+                available_tasks = set()
+                try:
+                    task_rows, _ = _read_tasks_snapshot(bazarr_key)
+                    available_tasks = {tid for tid in (_task_id(t) for t in task_rows) if tid}
+                except Exception:
+                    available_tasks = set()
+
+                deadline = time.time() + max(10.0, float(max_wait))
+                executed_tasks = []
+                timed_out = False
+
+                # Stage 1: Sync Radarr/Sonarr libraries & refresh health status
+                stage1_ids = [tid for tid in ("update_movies", "update_series", "check_health") if (not available_tasks or tid in available_tasks)]
+                if stage1_ids:
+                    yield f"[*] Aşama 1/3: Radarr/Sonarr kütüphanesi & sağlık kontrolü ({', '.join(stage1_ids)})...\n"
+                    trig1, fin1, errs1 = _run_task_stage(
+                        bazarr_key,
+                        stage1_ids,
+                        available_tasks,
+                        min(deadline, time.time() + 180.0),
+                        poll_interval=poll_interval,
+                    )
+                    executed_tasks.extend(trig1)
+                    for err in errs1:
+                        yield f"[!] Görev uyarısı ({err})\n"
+                    if not fin1:
+                        timed_out = True
+
+                # Stage 2: Index existing subtitles on external disk before searching for missing ones
+                stage2_candidates = ("movies_full_scan_subtitles", "series_full_scan_subtitles")
+                stage2_ids = [tid for tid in stage2_candidates if (not available_tasks or tid in available_tasks)]
+                if stage2_ids and not timed_out and time.time() < deadline:
+                    yield f"[*] Aşama 2/3: Harici diskteki mevcut altyazılar indeksleniyor ({', '.join(stage2_ids)})...\n"
+                    trig2, fin2, errs2 = _run_task_stage(
+                        bazarr_key,
+                        stage2_ids,
+                        available_tasks,
+                        min(deadline, time.time() + 300.0),
+                        poll_interval=poll_interval,
+                    )
+                    executed_tasks.extend(trig2)
+                    for err in errs2:
+                        yield f"[!] Görev uyarısı ({err})\n"
+                    if not fin2:
+                        timed_out = True
+
+                # Stage 3: Search missing archive subtitles & upgrade existing ones
+                stage3_candidates = (
+                    "wanted_search_missing_subtitles_movies",
+                    "wanted_search_missing_subtitles_series",
+                    "search_wanted_subtitles",
+                    "upgrade_subtitles",
+                )
+                stage3_ids = [tid for tid in stage3_candidates if tid in available_tasks] if available_tasks else [
+                    "wanted_search_missing_subtitles_movies",
+                    "wanted_search_missing_subtitles_series",
+                ]
+                if stage3_ids and not timed_out and time.time() < deadline:
+                    yield f"[+] Aşama 3/3: Eksik & yükseltilebilir arşiv altyazıları aranıyor/senkronize ediliyor ({', '.join(stage3_ids)})...\n"
+                    trig3, fin3, errs3 = _run_task_stage(
+                        bazarr_key,
+                        stage3_ids,
+                        available_tasks,
+                        deadline,
+                        poll_interval=poll_interval,
+                    )
+                    executed_tasks.extend(trig3)
+                    for err in errs3:
+                        yield f"[!] Görev uyarısı ({err})\n"
+                    if not fin3:
+                        timed_out = True
+
+                # Wait for Bazarr's async jobs_queue (ffsubsync workers spawned by Stage 3 downloads) before catch-ups
+                if not timed_out and time.time() < deadline:
+                    try:
+                        queued_jobs = _get_active_bazarr_jobs(bazarr_key)
+                    except Exception:
+                        queued_jobs = []
+                    if queued_jobs:
+                        yield f"[*] Kuyruktaki Bazarr/ffsubsync senkronizasyon işlerinin bitmesi bekleniyor ({len(queued_jobs)} iş)...\n"
+                    if not _wait_for_bazarr_jobs_queue(bazarr_key, deadline, poll_interval=poll_interval):
+                        timed_out = True
+
+                # Stage 4 (Fallback Translation catch-up BEFORE slow ffsubsync): translate archive items missing target lang
+                if (not timed_out) and ((deadline - time.time()) > 60 or float(max_wait) < 60):
+                    translate_batch = 25 if force else 12
+                    try:
+                        tr_queued = _queue_fallback_translations_in_bazarr(bazarr_key, max_batch=translate_batch)
+                    except Exception:
+                        tr_queued = []
+                    if tr_queued:
+                        yield f"[+] Eksik arşiv altyazıları kaynak dilden çevriliyor ({len(tr_queued)} öğe)...\n"
+                        if not _wait_for_bazarr_jobs_queue(bazarr_key, deadline, poll_interval=poll_interval):
+                            timed_out = True
+
+                # Stage 5: Catch-up ffsubsync for previously downloaded archive subtitles with score <= 96% that were never synced
+                if (not timed_out) and ((deadline - time.time()) > 60 or float(max_wait) < 60):
+                    try:
+                        catchup = _queue_unsynced_subtitles_in_bazarr(bazarr_key, max_batch=8)
+                    except Exception:
+                        catchup = []
+                    if catchup:
+                        yield f"[+] Aşama 4/4: Senkronize edilmemiş arşiv altyazıları hizalanıyor ({len(catchup)} öğe)...\n"
+                        if not _wait_for_bazarr_jobs_queue(bazarr_key, deadline, poll_interval=poll_interval):
+                            timed_out = True
+
+                if not timed_out and time.time() < deadline and (not available_tasks or "check_health" in available_tasks):
+                    try:
+                        _trigger_bazarr_task(bazarr_key, "check_health")
+                    except Exception:
+                        pass
+
+                if "media_center_plex" in container_runtime.list_running_containers("media_center_"):
+                    try:
+                        sub_sync_res = sync_new_subtitles_to_plex(
+                            refresh_wait=min(2.5, max(0.05, float(poll_interval) * 2.0)),
+                            full_audit=True,
+                        )
+                        tot_ref = int(sub_sync_res.get("refreshed_movies", 0)) + int(sub_sync_res.get("refreshed_episodes", 0))
+                        switched_cnt = int(sub_sync_res.get("switched_streams", 0))
+                        if tot_ref > 0 or switched_cnt > 0:
+                            yield f"[*] Plex altyazı listesi güncellendi ({tot_ref} öğe yenilendi, {switched_cnt} yerel altyazı seçildi).\n"
+                    except Exception:
+                        pass
+
+                if timed_out:
+                    yield "[!] Bazarr taraması zaman sınırına ulaştı; güvenli kapanış uygulanıyor.\n"
+
+                status_label = "ok"
+                summary_msg = (
+                    f"Arşiv bakımı tamamlandı ({len(executed_tasks)} görev · Radarr +{arr_res['radarr_tagged']}, Sonarr +{arr_res['sonarr_tagged']})."
+                )
+                yield f"[✓] {summary_msg}\n"
+
+        except Exception as exc:
+            err_msg = str(exc)
+            status_label = "error"
+            yield f"[X] Bazarr arşiv bakımı hatası: {err_msg}\n"
+
+        # Normal yielding teardown (outside finally: so GeneratorExit never causes RuntimeError)
+        running_now = container_runtime.list_running_containers("media_center_")
+        ps_failed_transient = (not running_now) and bazarr_was_running
+        cur_other_ext = [
+            c for c in podman_manager.get_containers_using_external_disk(running_names=running_now)
+            if c != "media_center_bazarr"
+        ]
+        policy = podman_manager.get_disk_wake_policy()
+        keep_external = bool(cur_other_ext) or (ps_failed_transient and video_was_active) or (policy == "always")
+        tools_dir = os.path.join(PROJECT_ROOT, "services", "tools")
+
+        if (not keep_external) and (not ps_failed_transient):
+            try:
+                set_bazarr_archive_excluded(exclude=True, trigger_sync=True)
+                if bazarr_key:
+                    sync_wait = min(8.0, max(float(poll_interval) * 2.0, 0.05))
+                    _wait_for_bazarr_tasks(
+                        bazarr_key,
+                        ("update_movies", "update_series"),
+                        time.time() + sync_wait,
+                        poll_interval=poll_interval,
+                        startup_grace=min(2.0, sync_wait),
+                    )
+            except Exception:
+                pass
+
+            if bazarr_was_running:
+                yield "[-] Bazarr disk-dostu (stub) moda döndürülüyor...\n"
+                container_runtime.remove_container("media_center_bazarr", force=True)
+                for log in podman_manager.run_command_generator(
+                    container_runtime.compose_up_cmd("bazarr", cwd=tools_dir),
+                    cwd=tools_dir,
+                    force_stub=True,
+                ):
+                    yield log
+            elif "media_center_bazarr" in container_runtime.list_running_containers("media_center_"):
+                yield "[-] Geçici Bazarr konteyneri kapatılıyor...\n"
+                container_runtime.stop_containers(["media_center_bazarr"], timeout_sec=8)
+
+            if temp_started:
+                still_up = sorted(c for c in temp_started if c in container_runtime.list_running_containers("media_center_"))
+                if still_up:
+                    yield f"[-] Geçici servisler kapatılıyor: {', '.join(still_up)}...\n"
+                    container_runtime.stop_containers(still_up, timeout_sec=10)
+
+            should_sleep = (not disk_was_connected) or (policy == "media_only")
+            if should_sleep and (not podman_manager.get_containers_using_external_disk()) and (not transfer_manager.get_status().get("active")):
+                for log in podman_manager.release_external_mounts_with_logs(power_down=True):
+                    yield log
             else:
-                if temp_started:
+                yield "[i] Harici disk mevcut ayar/durum nedeniyle açık bırakıldı.\n"
+        else:
+            if temp_started:
+                still_up = sorted(c for c in temp_started if c in container_runtime.list_running_containers("media_center_"))
+                if still_up:
+                    yield f"[-] Geçici servisler kapatılıyor: {', '.join(still_up)}...\n"
+                    container_runtime.stop_containers(still_up, timeout_sec=10)
+            if (not bazarr_was_running) and (not ps_failed_transient) and ("media_center_bazarr" in container_runtime.list_running_containers("media_center_")):
+                yield "[-] Geçici Bazarr konteyneri kapatılıyor...\n"
+                container_runtime.stop_containers(["media_center_bazarr"], timeout_sec=8)
+            yield "[i] Başka bir servis harici diski kullandığı için disk açık bırakıldı.\n"
+
+        cleanup_done = True
+    finally:
+        # Strict non-yielding finally block: safe against GeneratorExit on SSE disconnect
+        try:
+            if (not cleanup_done) and temp_started:
+                try:
                     still_up = sorted(c for c in temp_started if c in container_runtime.list_running_containers("media_center_"))
                     if still_up:
-                        yield f"[-] Geçici servisler kapatılıyor: {', '.join(still_up)}...\n"
                         container_runtime.stop_containers(still_up, timeout_sec=10)
-                if (not bazarr_was_running) and ("media_center_bazarr" in container_runtime.list_running_containers("media_center_")):
-                    yield "[-] Geçici Bazarr konteyneri kapatılıyor...\n"
-                    container_runtime.stop_containers(["media_center_bazarr"], timeout_sec=8)
-                yield "[i] Başka bir servis harici diski kullandığı için disk açık bırakıldı.\n"
+                except Exception:
+                    pass
+            try:
+                save_state({
+                    "last_run_ts": int(time.time()),
+                    "last_status": status_label,
+                    "last_summary": summary_msg,
+                    "last_error": err_msg,
+                })
+            except Exception:
+                pass
         except Exception as cleanup_exc:
-            print("Warning restoring stub after Bazarr archive scan:", cleanup_exc)
-
-        save_state({
-            "last_run_ts": int(time.time()),
-            "last_status": status_label,
-            "last_summary": summary_msg,
-            "last_error": err_msg,
-        })
-        _scan_lock.release()
+            print("Warning cleaning up after Bazarr archive scan:", cleanup_exc)
+        finally:
+            _scan_lock.release()
 
 
 def run_scheduled_archive_scan(force=False):

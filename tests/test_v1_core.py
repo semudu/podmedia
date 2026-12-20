@@ -27,18 +27,20 @@ class TestPodMediaV1Core(unittest.TestCase):
             "parse_embedded_audio_track", "ignore_pgs_subs", "ignore_vobsub_subs", "use_subsync",
             "no_fix_framerate", "gss", "force_audio", "use_original_language",
             "auto_use_original_language", "use_subsync_threshold", "use_subsync_movie_threshold",
+            "translate_fallback_enabled",
         }
         int_keys = {
             "port", "minimum_score", "minimum_score_movie", "days_to_upgrade_subs",
             "upgrade_frequency", "wanted_search_frequency", "wanted_search_frequency_movie",
             "max_offset_seconds", "quality_max_offset_seconds", "subsync_threshold",
             "subsync_movie_threshold", "concurrent_syncs",
+            "default_score", "gemini_batch_size", "openai_batch_size",
         }
         float_keys = {"quality_max_framerate_deviation", "quality_min_score"}
         arr_keys = {
             "enabled_providers", "allowed_hosts", "blacklisted_providers",
             "movie_library", "movie_library_ids", "series_library", "series_library_ids",
-            "excluded_tags",
+            "excluded_tags", "gemini_keys",
         }
         for k, vals in parsed.items():
             parts = k.split("-")
@@ -2290,8 +2292,13 @@ class TestPodMediaV1Core(unittest.TestCase):
                     'id="set-tv-quality-preset"',
                     'id="btn-apply-quality-existing"',
                     'id="set-stalled-torrent-hours"',
+                    'id="set-bazarr-translator-mode"',
+                    'id="set-bazarr-translator-source"',
+                    'id="set-bazarr-gemini-key"',
+                    'id="set-bazarr-openai-url"',
+                    'id="wiz-bz-translator"',
                     'v1_extensions.css?v=1.2.6',
-                    'v1_extensions.js?v=1.3.1',
+                    'v1_extensions.js?v=1.3.4',
                 ):
                     self.assertIn(marker, html)
             finally:
@@ -2603,9 +2610,16 @@ class TestPodMediaV1Core(unittest.TestCase):
 
         self.assertTrue(_matches_cf(cfs["foreign_dub"], "Severance.S01.1080p.LostFilm.mkv"))
         self.assertTrue(_matches_cf(cfs["foreign_dub"], "Film.TRUEFRENCH.1080p.mkv"))
+        self.assertTrue(_matches_cf(cfs["foreign_dub"], "Show.S01.1080p.DUBBED.mkv"))
+        self.assertTrue(_matches_cf(cfs["foreign_dub"], "Movie.2024.GERMAN.DUB.1080p.mkv"))
         self.assertFalse(_matches_cf(cfs["foreign_dub"], "Severance.S01.1080p.MULTI.LostFilm.mkv"))
         self.assertFalse(_matches_cf(cfs["foreign_dub"], "The.Spanish.Princess.S01E01.1080p.WEB-DL"))
         self.assertFalse(_matches_cf(cfs["foreign_dub"], "Russian.Doll.S01E01.1080p.WEB-DL"))
+        not_orig_spec = cfs["not_original"]["specifications"][0]
+        self.assertEqual(not_orig_spec["implementation"], "LanguageSpecification")
+        self.assertTrue(not_orig_spec["negate"])
+        self.assertTrue(not_orig_spec["required"])
+        self.assertEqual({f["name"]: f["value"] for f in not_orig_spec["fields"]}, {"value": -2, "exceptLanguage": False})
 
         # 2. Full mock Sonarr & Radarr sync: upgrades legacy CF, creates 3 presets, fixes QualityDefinition, updates ImportList & existing media
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -2725,11 +2739,15 @@ class TestPodMediaV1Core(unittest.TestCase):
                 self.assertLessEqual(fake_qdefs[0]["preferredSize"], fake_qdefs[0]["maxSize"])
                 self.assertEqual(fake_qdefs[1]["minSize"], 35)  # Remux left untouched
                 legacy_p3 = next(p for p in fake_profiles if p["id"] == 3)
-                self.assertEqual(legacy_p3["minFormatScore"], -1000)
-                self.assertEqual(legacy_p3["formatItems"][0]["score"], -500)
+                self.assertEqual(legacy_p3["minFormatScore"], 0)
+                self.assertEqual(next(fi for fi in legacy_p3["formatItems"] if fi["format"] == 2)["score"], -10000)
                 bal_p = next(p for p in fake_profiles if p["id"] == res1["active_profile_id"])
                 self.assertEqual(bal_p["cutoff"], 1002)
-                self.assertEqual(bal_p["minFormatScore"], -1000)
+                self.assertEqual(bal_p["minFormatScore"], 0)
+                for_cf_id = next(c["id"] for c in fake_cfs if c["name"] == arr_profiles.CF_FOREIGN_DUB_NAME)
+                orig_cf_id = next(c["id"] for c in fake_cfs if c["name"] == arr_profiles.CF_NOT_ORIGINAL_NAME)
+                self.assertEqual(next(fi for fi in bal_p["formatItems"] if fi["format"] == for_cf_id)["score"], -10000)
+                self.assertEqual(next(fi for fi in bal_p["formatItems"] if fi["format"] == orig_cf_id)["score"], -10000)
                 self.assertEqual(bal_p["language"]["name"], "Original")
 
                 # Second run must be idempotent; apply_to_existing=True updates existing series to uhd_4k
@@ -2908,6 +2926,9 @@ class TestPodMediaV1Core(unittest.TestCase):
                 "enable_music": True,
                 "enabled_modes": ["video", "downloads", "music"],
             }
+            import bootstrapper
+            import media_watcher
+
             with contextlib.ExitStack() as stack:
                 stack.enter_context(mock.patch.object(features, "get_features", return_value=feats_all))
                 stack.enter_context(mock.patch.object(podman_manager, "get_disk_wake_policy", return_value="media_only"))
@@ -2921,15 +2942,38 @@ class TestPodMediaV1Core(unittest.TestCase):
                 stack.enter_context(mock.patch.object(podman_manager, "ensure_external_mounts", side_effect=_mock_ensure_mounts))
                 stack.enter_context(mock.patch.object(podman_manager, "run_command_generator", side_effect=lambda cmd, cwd=None, force_stub=False: run_cmds.append((cmd, cwd, force_stub)) or iter([])))
                 stack.enter_context(mock.patch.object(podman_manager, "release_external_mounts_with_logs", return_value=iter([])))
+                stack.enter_context(mock.patch.object(bootstrapper, "run_auto_bootstrap"))
+                stack.enter_context(mock.patch.object(media_watcher, "trigger_import_list_sync_on_startup"))
                 list(podman_manager.reconcile_modes({"video", "downloads"}))
 
-            # Plex mounts external disk; radarr/sonarr/bazarr stay strictly in stub mode
-            self.assertIn((True, {"media_center_plex"}), mount_calls)
-            self.assertIn((False, {"media_center_radarr", "media_center_sonarr", "media_center_bazarr"}), mount_calls)
+            # Plex and all disk-aware tools (Bazarr, Radarr, Sonarr) share Video mode's external disk binding
+            self.assertIn((True, {"media_center_plex", "media_center_bazarr", "media_center_radarr", "media_center_sonarr"}), mount_calls)
             plex_cmd = next(r for r in run_cmds if "plex" in str(r[1]))
-            tools_cmd = next(r for r in run_cmds if "tools" in str(r[1]))
+            tools_cmd = next(r for r in run_cmds if "tools" in str(r[1]) and "radarr" in str(r[0]) and "bazarr" in str(r[0]))
             self.assertFalse(plex_cmd[2])
-            self.assertTrue(tools_cmd[2])
+            self.assertFalse(tools_cmd[2])
+
+            # When ONLY downloads is active (Video OFF), Bazarr/Radarr/Sonarr all stay in stub mode (0 RPM HDD)
+            dl_mounts = []
+            dl_cmds = []
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(features, "get_features", return_value=feats_all))
+                stack.enter_context(mock.patch.object(podman_manager, "get_disk_wake_policy", return_value="media_only"))
+                stack.enter_context(mock.patch.object(podman_manager, "is_plextraktsync_configured", return_value=False))
+                stack.enter_context(mock.patch.object(podman_manager, "write_mode_state_file"))
+                stack.enter_context(mock.patch.object(podman_manager, "remove_mode_state_file"))
+                stack.enter_context(mock.patch.object(podman_manager, "ensure_podman_machine", return_value=iter([])))
+                stack.enter_context(mock.patch.object(podman_manager, "ensure_network", return_value=iter([])))
+                stack.enter_context(mock.patch.object(container_runtime, "list_running_containers", return_value=set()))
+                stack.enter_context(mock.patch.object(podman_manager, "get_container_states", return_value=({}, {})))
+                stack.enter_context(mock.patch.object(podman_manager, "ensure_external_mounts", side_effect=lambda use_external_disk=True, target_containers=None: dl_mounts.append((bool(use_external_disk), set(target_containers or ()))) or iter([])))
+                stack.enter_context(mock.patch.object(podman_manager, "run_command_generator", side_effect=lambda cmd, cwd=None, force_stub=False: dl_cmds.append((cmd, cwd, force_stub)) or iter([])))
+                stack.enter_context(mock.patch.object(podman_manager, "release_external_mounts_with_logs", return_value=iter([])))
+                stack.enter_context(mock.patch.object(bootstrapper, "run_auto_bootstrap"))
+                stack.enter_context(mock.patch.object(media_watcher, "trigger_import_list_sync_on_startup"))
+                list(podman_manager.reconcile_modes({"downloads"}))
+            self.assertIn((False, {"media_center_bazarr", "media_center_radarr", "media_center_sonarr"}), dl_mounts)
+            self.assertTrue(all(r[2] for r in dl_cmds))
 
             # Transient subprocess timeout falls back to recent running cache instead of flapping UI OFF
             with mock.patch.object(container_runtime, "cli", return_value="podman"), \
@@ -2948,6 +2992,87 @@ class TestPodMediaV1Core(unittest.TestCase):
             self.assertEqual(stopped, set())
         finally:
             container_runtime.clear_running_cache()
+
+    def test_drain_stub_to_external_and_arr_stub_delete_guard(self):
+        import podman_manager
+        import radarr_sonarr_sync
+
+        orig_root = podman_manager.project_root
+        orig_rdir = radarr_sonarr_sync.RADARR_DIR
+        orig_sdir = radarr_sonarr_sync.SONARR_DIR
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                stub_dir = os.path.join(tmp, "media_external_stub")
+                stub_show = os.path.join(stub_dir, "series", "ShowA")
+                stub_part_show = os.path.join(stub_dir, "series", "ShowPart")
+                ext_movies = os.path.join(tmp, "ext", "movies")
+                ext_series = os.path.join(tmp, "ext", "series")
+                os.makedirs(os.path.join(stub_dir, "movies"), exist_ok=True)
+                os.makedirs(stub_show, exist_ok=True)
+                os.makedirs(stub_part_show, exist_ok=True)
+                os.makedirs(os.path.join(ext_movies, "OtherMovie"), exist_ok=True)
+                os.makedirs(os.path.join(ext_series, "OtherShow"), exist_ok=True)
+
+                stranded_ep = os.path.join(stub_show, "ep1.mkv")
+                with open(stranded_ep, "wb") as fp:
+                    fp.write(b"video-data-123")
+                part_ep = os.path.join(stub_part_show, "ep2.mkv.part")
+                with open(part_ep, "wb") as fp:
+                    fp.write(b"partial")
+
+                podman_manager.project_root = tmp
+                moved = podman_manager._drain_stub_to_external({
+                    "connected": True,
+                    "movies_path": ext_movies,
+                    "series_path": ext_series,
+                })
+                self.assertEqual(moved, 1)
+                rescued_ep = os.path.join(ext_series, "ShowA", "ep1.mkv")
+                self.assertTrue(os.path.isfile(rescued_ep))
+                with open(rescued_ep, "rb") as fp:
+                    self.assertEqual(fp.read(), b"video-data-123")
+                self.assertFalse(os.path.exists(stub_show))
+                self.assertTrue(os.path.isfile(part_ep))
+
+                # Stub guard in sync_sonarr & sync_radarr must never delete/unmonitor external items in stub mode
+                rdir = os.path.join(tmp, "radarr")
+                sdir = os.path.join(tmp, "sonarr")
+                os.makedirs(rdir, exist_ok=True)
+                os.makedirs(sdir, exist_ok=True)
+                open(os.path.join(rdir, "radarr.db"), "wb").close()
+                open(os.path.join(sdir, "sonarr.db"), "wb").close()
+                with open(os.path.join(rdir, "config.xml"), "w", encoding="utf-8") as fp:
+                    fp.write("<Config><ApiKey>rkey</ApiKey></Config>")
+                with open(os.path.join(sdir, "config.xml"), "w", encoding="utf-8") as fp:
+                    fp.write("<Config><ApiKey>skey</ApiKey></Config>")
+
+                radarr_sonarr_sync.RADARR_DIR = rdir
+                radarr_sonarr_sync.SONARR_DIR = sdir
+
+                mut_calls = []
+
+                def _mock_arr_api(base_url, api_key, endpoint, method="GET", payload=None, timeout=5):
+                    if method != "GET":
+                        mut_calls.append((method, base_url, endpoint))
+                        return {}
+                    if endpoint == "/api/v3/series":
+                        return [{"id": 1, "title": "Des", "path": "/tv_external/Des", "monitored": True, "statistics": {"episodeFileCount": 3}}]
+                    if endpoint == "/api/v3/movie":
+                        return [{"id": 2, "title": "FilmX", "path": "/movies_external/FilmX (2024)", "monitored": True, "hasFile": True, "movieFileId": 99}]
+                    return []
+
+                with mock.patch.object(podman_manager, "get_container_mount_mode", return_value="stub"), \
+                     mock.patch.object(radarr_sonarr_sync, "_is_service_online", return_value=True), \
+                     mock.patch.object(radarr_sonarr_sync, "reconcile_arr_deletions"), \
+                     mock.patch.object(radarr_sonarr_sync, "exclude_and_purge_media", side_effect=AssertionError("must not exclude in stub")), \
+                     mock.patch.object(radarr_sonarr_sync, "_api_request", side_effect=_mock_arr_api):
+                    radarr_sonarr_sync.sync_sonarr(external_series_path=ext_series, local_series_path=os.path.join(tmp, "local_s"))
+                    radarr_sonarr_sync.sync_radarr(external_movies_path=ext_movies, local_movies_path=os.path.join(tmp, "local_m"))
+                self.assertEqual(mut_calls, [])
+            finally:
+                podman_manager.project_root = orig_root
+                radarr_sonarr_sync.RADARR_DIR = orig_rdir
+                radarr_sonarr_sync.SONARR_DIR = orig_sdir
 
     def test_stalled_torrent_recovery_and_safety_guards(self):
         import contextlib
@@ -3155,6 +3280,604 @@ class TestPodMediaV1Core(unittest.TestCase):
             network_watchdog.clear_network_cache()
             podman_manager.clear_mount_mode_cache()
             container_runtime.clear_running_cache()
+
+    def test_bazarr_fallback_translator_bootstrap_settings_and_archive_catchup(self):
+        import configparser
+        import contextlib
+        import json
+        import urllib.error
+        import urllib.parse as up
+        import bazarr_archive
+        import settings_manager
+
+        orig_b_root = bootstrapper.PROJECT_ROOT
+        orig_b_cfg = bootstrapper.CONFIG_FILE
+        orig_f_root = features.PROJECT_ROOT
+        orig_f_cfg = features.CONFIG_FILE
+        orig_r_dir = bootstrapper.radarr_sonarr_sync.RADARR_DIR
+        orig_s_dir = bootstrapper.radarr_sonarr_sync.SONARR_DIR
+        orig_sm_cfg = settings_manager.CONFIG_PROPERTIES_PATH
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            try:
+                cfg_path = os.path.join(tmpdir, "config.properties")
+                bootstrapper.PROJECT_ROOT = tmpdir
+                bootstrapper.CONFIG_FILE = cfg_path
+                features.PROJECT_ROOT = tmpdir
+                features.CONFIG_FILE = cfg_path
+                settings_manager.CONFIG_PROPERTIES_PATH = cfg_path
+                features.save_features({"enable_downloads": True, "enable_bazarr": True, "subtitle_languages": "tr,en"})
+
+                rdir = os.path.join(tmpdir, "radarr")
+                sdir = os.path.join(tmpdir, "sonarr")
+                bdir = os.path.join(tmpdir, "services", "tools", "bazarr", "config", "config")
+                os.makedirs(rdir, exist_ok=True)
+                os.makedirs(sdir, exist_ok=True)
+                os.makedirs(bdir, exist_ok=True)
+                with open(os.path.join(rdir, "config.xml"), "w", encoding="utf-8") as fp:
+                    fp.write("<Config><ApiKey>rkey_tr</ApiKey></Config>")
+                with open(os.path.join(sdir, "config.xml"), "w", encoding="utf-8") as fp:
+                    fp.write("<Config><ApiKey>skey_tr</ApiKey></Config>")
+                with open(os.path.join(bdir, "config.yaml"), "w", encoding="utf-8") as fp:
+                    fp.write("auth:\n  apikey: abcdef1234567890abcdef1234567890\n")
+                bootstrapper.radarr_sonarr_sync.RADARR_DIR = rdir
+                bootstrapper.radarr_sonarr_sync.SONARR_DIR = sdir
+
+                baz_state = {
+                    "settings": {"general": {"use_radarr": False, "use_sonarr": False, "enabled_providers": []}, "radarr": {}, "sonarr": {}, "translator": {}},
+                    "profiles": [],
+                }
+
+                def fake_http(url, method="GET", headers=None, payload=None, timeout=10, opener=None):
+                    if url.endswith("/api/system/settings") and method == "GET":
+                        return baz_state["settings"]
+                    if url.endswith("/api/system/languages/profiles") and method == "GET":
+                        return baz_state["profiles"]
+                    return {}
+
+                class _DummyResp:
+                    def close(self):
+                        pass
+
+                def fake_urlopen(req, timeout=8):
+                    full_url = req.full_url if hasattr(req, "full_url") else str(req)
+                    if "/api/system/settings" in full_url and req.get_method() == "POST":
+                        parsed = up.parse_qs(req.data.decode("utf-8"), keep_blank_values=True)
+                        self._apply_bazarr_form(baz_state["settings"], parsed)
+                        if "languages-profiles" in parsed:
+                            baz_state["profiles"] = json.loads(parsed["languages-profiles"][0])
+                    return _DummyResp()
+
+                def _write_baz_cfg(updates):
+                    cp = configparser.ConfigParser()
+                    cp.read(cfg_path, encoding="utf-8")
+                    if not cp.has_section("bazarr"):
+                        cp.add_section("bazarr")
+                    for k, v in updates.items():
+                        cp.set("bazarr", k, str(v))
+                    with open(cfg_path, "w", encoding="utf-8") as fp:
+                        cp.write(fp)
+
+                with mock.patch.object(bootstrapper, "_wait_for_http", return_value=True), \
+                     mock.patch.object(bootstrapper, "_http_json", side_effect=fake_http), \
+                     mock.patch.object(bootstrapper.urllib.request, "urlopen", side_effect=fake_urlopen), \
+                     mock.patch.object(bazarr_archive, "is_bazarr_mount_healthy_external", return_value=False), \
+                     mock.patch.object(bazarr_archive, "sync_archive_tags_in_arr", return_value={}):
+
+                    # Case A: Google Translate zero-config keeps subtitlecat & is idempotent
+                    _write_baz_cfg({"translator_mode": "google_translate", "translator_source_lang": "en"})
+                    res_a1 = bootstrapper._bootstrap_bazarr(wait_seconds=10, force_sync=True)
+                    res_a2 = bootstrapper._bootstrap_bazarr(wait_seconds=10, force_sync=True)
+                    self.assertIn("bazarr:translator_google_translate", res_a1["changes"])
+                    self.assertEqual(res_a2["changes"], [])
+                    tr = baz_state["settings"]["translator"]
+                    self.assertTrue(tr["translate_fallback_enabled"])
+                    self.assertEqual(tr["translator_type"], "google_translate")
+                    self.assertEqual(tr["translate_fallback_source_language"], "en")
+                    self.assertEqual(tr["default_score"], 50)
+                    self.assertIn("subtitlecat", baz_state["settings"]["general"]["enabled_providers"])
+
+                    # Case B: Gemini removes low-quality subtitlecat, auto-migrates retired 2.5-flash -> evergreen, & writes multi-key array
+                    self.assertEqual(bootstrapper.DEFAULT_GEMINI_MODEL, "gemini-flash-lite-latest")
+                    _write_baz_cfg({"translator_mode": "gemini", "gemini_api_key": "k1, k2", "gemini_model": "gemini-2.5-flash"})
+                    res_b1 = bootstrapper._bootstrap_bazarr(wait_seconds=10, force_sync=True)
+                    res_b2 = bootstrapper._bootstrap_bazarr(wait_seconds=10, force_sync=True)
+                    self.assertIn("bazarr:translator_gemini", res_b1["changes"])
+                    self.assertEqual(res_b2["changes"], [])
+                    tr = baz_state["settings"]["translator"]
+                    self.assertTrue(tr["translate_fallback_enabled"])
+                    self.assertEqual(tr["translator_type"], "gemini")
+                    self.assertEqual(tr["gemini_keys"], ["k1", "k2"])
+                    self.assertEqual(tr["gemini_model"], "gemini-flash-lite-latest")
+                    self.assertEqual(tr["gemini_batch_size"], 100)
+                    self.assertNotIn("subtitlecat", baz_state["settings"]["general"]["enabled_providers"])
+
+                    # Custom active Gemini model is preserved untouched
+                    _write_baz_cfg({"translator_mode": "gemini", "gemini_api_key": "k1, k2", "gemini_model": "gemini-3.1-flash-lite"})
+                    bootstrapper._bootstrap_bazarr(wait_seconds=10, force_sync=True)
+                    self.assertEqual(baz_state["settings"]["translator"]["gemini_model"], "gemini-3.1-flash-lite")
+
+                    # Case C: OpenAI-compatible sets URL/model/key & removes subtitlecat
+                    _write_baz_cfg({
+                        "translator_mode": "openai_compatible",
+                        "openai_base_url": "https://openrouter.ai/api/v1",
+                        "openai_model": "deepseek/deepseek-chat",
+                        "openai_api_key": "oai_tok",
+                    })
+                    res_c1 = bootstrapper._bootstrap_bazarr(wait_seconds=10, force_sync=True)
+                    self.assertIn("bazarr:translator_openai_compatible", res_c1["changes"])
+                    tr = baz_state["settings"]["translator"]
+                    self.assertTrue(tr["translate_fallback_enabled"])
+                    self.assertEqual(tr["translator_type"], "openai_compatible")
+                    self.assertEqual(tr["openai_base_url"], "https://openrouter.ai/api/v1")
+                    self.assertEqual(tr["openai_model"], "deepseek/deepseek-chat")
+                    self.assertEqual(tr["openai_api_key"], "oai_tok")
+                    self.assertEqual(tr["openai_batch_size"], 12)
+                    self.assertNotIn("subtitlecat", baz_state["settings"]["general"]["enabled_providers"])
+
+                    # Case D: Disabling returns translate_fallback_enabled=False cleanly
+                    _write_baz_cfg({"translator_mode": "off"})
+                    res_d1 = bootstrapper._bootstrap_bazarr(wait_seconds=10, force_sync=True)
+                    self.assertIn("bazarr:translator_off", res_d1["changes"])
+                    self.assertFalse(baz_state["settings"]["translator"]["translate_fallback_enabled"])
+
+                # Settings persistence, secret redaction, and blank submit key preservation
+                with contextlib.ExitStack() as stack:
+                    import threading as _th
+                    stack.enter_context(mock.patch.object(settings_manager, "PLEX_ENV_PATH", os.path.join(tmpdir, "plex.env")))
+                    stack.enter_context(mock.patch.object(settings_manager, "TRAKT_YML_PATH", os.path.join(tmpdir, "trakt.yml")))
+                    stack.enter_context(mock.patch.object(settings_manager, "SLSKD_YML_PATH", os.path.join(tmpdir, "slskd.yml")))
+                    stack.enter_context(mock.patch.object(settings_manager, "ARR_CONFIGS", []))
+                    stack.enter_context(mock.patch.object(settings_manager, "_sync_sonarr_import_list_monitor"))
+                    stack.enter_context(mock.patch.object(settings_manager.podman_manager, "get_containers_using_external_disk", return_value=[]))
+                    stack.enter_context(mock.patch.object(settings_manager.podman_manager, "release_external_mounts"))
+                    stack.enter_context(mock.patch.object(_th, "Thread", return_value=mock.MagicMock()))
+                    saved = settings_manager.save_settings({
+                        "bazarr_translator_mode": "gemini",
+                        "bazarr_translator_source_lang": "fr",
+                        "bazarr_gemini_api_key": "gem_secret_1",
+                        "bazarr_gemini_model": "gemini-2.5-flash",
+                        "bazarr_openai_api_key": "oai_secret_1",
+                    })
+                    got = saved["settings"]
+                    self.assertEqual(got["bazarr_translator_mode"], "gemini")
+                    self.assertEqual(got["bazarr_translator_source_lang"], "fr")
+                    self.assertEqual(got["bazarr_gemini_model"], "gemini-flash-lite-latest")
+                    self.assertTrue(got["bazarr_gemini_key_set"])
+                    self.assertTrue(got["bazarr_openai_key_set"])
+                    dumped = json.dumps(got)
+                    self.assertNotIn("gem_secret_1", dumped)
+                    self.assertNotIn("oai_secret_1", dumped)
+
+                    saved2 = settings_manager.save_settings({
+                        "bazarr_translator_mode": "gemini",
+                        "bazarr_gemini_api_key": "",
+                    })
+                    self.assertTrue(saved2["settings"]["bazarr_gemini_key_set"])
+                    cp_chk = configparser.ConfigParser()
+                    cp_chk.read(cfg_path, encoding="utf-8")
+                    self.assertEqual(cp_chk.get("bazarr", "gemini_api_key"), "gem_secret_1")
+
+                # Archive catch-up fallback translation queueing (external + embedded + skip HTTP 415 bitmap + disabled)
+                trans_settings = {"translator": {"translate_fallback_enabled": False, "translate_fallback_source_language": "en"}}
+                with mock.patch.object(bazarr_archive, "_http_json", return_value=trans_settings):
+                    self.assertEqual(bazarr_archive._queue_fallback_translations_in_bazarr("bkey"), [])
+
+                trans_settings["translator"]["translate_fallback_enabled"] = True
+
+                def _archive_http(url, headers=None, method="GET", payload=None, timeout=10):
+                    if "/api/system/settings" in url:
+                        return trans_settings
+                    if "/api/movies/wanted" in url:
+                        return {"data": [
+                            {"radarrId": 11, "missing_subtitles": [{"code2": "tr", "forced": False, "hi": False}]},
+                            {"radarrId": 12, "missing_subtitles": [{"code2": "tr", "forced": False, "hi": False}]},
+                            {"radarrId": 13, "missing_subtitles": [{"code2": "en", "forced": False, "hi": False}]},
+                        ]}
+                    if "radarrid[]=11" in url:
+                        return {"data": [{"radarrId": 11, "subtitles": [
+                            {"code2": "en", "path": "/movies_external/M1/m1.en.srt", "forced": False, "hi": False},
+                        ]}]}
+                    if "radarrid[]=12" in url:
+                        return {"data": [{"radarrId": 12, "subtitles": [
+                            {"code2": "en", "path": "", "id": 902, "embedded_track_id": 4, "forced": False, "hi": False},
+                        ]}]}
+                    if "/api/episodes/wanted" in url:
+                        return {"data": [
+                            {"sonarrSeriesId": 20, "sonarrEpisodeId": 201, "missing_subtitles": [{"code2": "tr", "forced": False, "hi": False}]},
+                        ]}
+                    if "seriesid[]=20" in url:
+                        return {"data": [{"sonarrEpisodeId": 201, "subtitles": [
+                            {"code2": "en", "path": "", "id": 901, "embedded_track_id": 3, "forced": False, "hi": False},
+                        ]}]}
+                    return {}
+
+                queued_calls = []
+
+                def _mock_sub_sync(key, params):
+                    if params.get("id") == 12:
+                        raise urllib.error.HTTPError(
+                            url="http://127.0.0.1:6767/api/subtitles",
+                            code=415,
+                            msg="Image-based embedded subtitle",
+                            hdrs=None,
+                            fp=None,
+                        )
+                    queued_calls.append(dict(params))
+                    return 204
+
+                with mock.patch.object(bazarr_archive, "_http_json", side_effect=_archive_http), \
+                     mock.patch.object(bazarr_archive, "_trigger_bazarr_subtitle_sync", side_effect=_mock_sub_sync):
+                    res_q = bazarr_archive._queue_fallback_translations_in_bazarr("bkey", max_batch=6)
+
+                self.assertEqual(
+                    res_q,
+                    [
+                        {"type": "movie", "id": 11, "language": "tr", "source": "external"},
+                        {"type": "episode", "id": 201, "language": "tr", "source": "embedded"},
+                    ],
+                )
+                self.assertEqual(queued_calls[0]["action"], "translate")
+                self.assertEqual(queued_calls[0]["path"], "/movies_external/M1/m1.en.srt")
+                self.assertEqual(queued_calls[1]["action"], "translate")
+                self.assertEqual(queued_calls[1]["subtitles_id"], 901)
+            finally:
+                bootstrapper.PROJECT_ROOT = orig_b_root
+                bootstrapper.CONFIG_FILE = orig_b_cfg
+                features.PROJECT_ROOT = orig_f_root
+                features.CONFIG_FILE = orig_f_cfg
+                bootstrapper.radarr_sonarr_sync.RADARR_DIR = orig_r_dir
+                bootstrapper.radarr_sonarr_sync.SONARR_DIR = orig_s_dir
+                settings_manager.CONFIG_PROPERTIES_PATH = orig_sm_cfg
+
+    def test_bazarr_archive_disconnect_timeout_safety_and_maint_decoupling(self):
+        import contextlib
+        import json
+        import sqlite3
+        import time
+        import urllib.parse as up
+        import bazarr_archive
+        import container_runtime
+        import media_watcher
+        import podman_manager
+        import radarr_sonarr_sync
+        from disk_manager import disk_manager
+        from transfer_manager import transfer_manager
+
+        orig_root = bazarr_archive.PROJECT_ROOT
+        orig_cfg = bazarr_archive.CONFIG_FILE
+        orig_state = bazarr_archive.STATE_FILE
+        orig_b_root = bootstrapper.PROJECT_ROOT
+        orig_b_cfg = bootstrapper.CONFIG_FILE
+        orig_f_root = features.PROJECT_ROOT
+        orig_f_cfg = features.CONFIG_FILE
+        orig_r_dir = bootstrapper.radarr_sonarr_sync.RADARR_DIR
+        orig_s_dir = bootstrapper.radarr_sonarr_sync.SONARR_DIR
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            try:
+                bazarr_archive.PROJECT_ROOT = tmpdir
+                bazarr_archive.CONFIG_FILE = os.path.join(tmpdir, "config.properties")
+                bazarr_archive.STATE_FILE = os.path.join(tmpdir, "run", "bazarr_archive_state.json")
+                bootstrapper.PROJECT_ROOT = tmpdir
+                bootstrapper.CONFIG_FILE = bazarr_archive.CONFIG_FILE
+                features.PROJECT_ROOT = tmpdir
+                features.CONFIG_FILE = bazarr_archive.CONFIG_FILE
+                features.save_features({"media_server": "plex", "enable_downloads": True, "enable_bazarr": True, "subtitle_languages": "tr,en"})
+
+                rdir = os.path.join(tmpdir, "radarr")
+                sdir = os.path.join(tmpdir, "sonarr")
+                bdir = os.path.join(tmpdir, "services", "tools", "bazarr", "config", "config")
+                os.makedirs(rdir, exist_ok=True)
+                os.makedirs(sdir, exist_ok=True)
+                os.makedirs(bdir, exist_ok=True)
+                with open(os.path.join(rdir, "config.xml"), "w", encoding="utf-8") as fp:
+                    fp.write("<Config><ApiKey>rkey_safe</ApiKey></Config>")
+                with open(os.path.join(sdir, "config.xml"), "w", encoding="utf-8") as fp:
+                    fp.write("<Config><ApiKey>skey_safe</ApiKey></Config>")
+                with open(os.path.join(bdir, "config.yaml"), "w", encoding="utf-8") as fp:
+                    fp.write("auth:\n  apikey: abcdef1234567890abcdef1234567890\n")
+                bootstrapper.radarr_sonarr_sync.RADARR_DIR = rdir
+                bootstrapper.radarr_sonarr_sync.SONARR_DIR = sdir
+
+                # A. Early GeneratorExit (SSE disconnect mid-scan) never raises RuntimeError, never excludes archive, never leaks lock
+                excl_calls = []
+                with contextlib.ExitStack() as stack:
+                    for ctx in (
+                        mock.patch.object(features, "get_features", return_value={"enable_bazarr": True}),
+                        mock.patch.object(transfer_manager, "get_status", return_value={"active": False}),
+                        mock.patch.object(container_runtime, "list_running_containers", return_value={"media_center_plex", "media_center_bazarr"}),
+                        mock.patch.object(podman_manager, "get_containers_using_external_disk", return_value=["media_center_plex"]),
+                        mock.patch.object(disk_manager, "get_active_disk", return_value={"connected": True, "letter": "E:", "media_path": "E:/media"}),
+                        mock.patch.object(podman_manager, "ensure_podman_machine", return_value=iter(["pm ok\n"])),
+                        mock.patch.object(podman_manager, "ensure_network", return_value=iter([])),
+                        mock.patch.object(bazarr_archive, "set_bazarr_archive_excluded", side_effect=lambda exclude=True, trigger_sync=True: excl_calls.append(exclude) or {}),
+                    ):
+                        stack.enter_context(ctx)
+                    gen = bazarr_archive.run_archive_subtitle_scan_gen(force=True, poll_interval=0.01, max_wait=5.0)
+                    first_line = next(gen)
+                    second_line = next(gen)
+                    self.assertIn("Harici arşiv diski", first_line)
+                    self.assertEqual(second_line, "pm ok\n")
+                    gen.close()  # triggers GeneratorExit while inside try block
+
+                self.assertFalse(bazarr_archive._scan_lock.locked())
+                self.assertEqual(excl_calls, [])
+
+                # B. Transient empty podman ps at teardown with Video active at start keeps archive included & never restores stub
+                ps_seq = [
+                    {"media_center_plex", "media_center_bazarr", "media_center_radarr", "media_center_sonarr"},
+                    set(),  # transient ps timeout at teardown
+                ]
+                run_cmds = []
+                excl_b = []
+                with contextlib.ExitStack() as stack:
+                    for ctx in (
+                        mock.patch.object(features, "get_features", return_value={"enable_bazarr": True}),
+                        mock.patch.object(transfer_manager, "get_status", return_value={"active": False}),
+                        mock.patch.object(container_runtime, "list_running_containers", side_effect=lambda *a, **kw: ps_seq.pop(0) if ps_seq else set()),
+                        mock.patch.object(container_runtime, "inspect_format", return_value="e:/media/series"),
+                        mock.patch.object(container_runtime, "is_container_path_healthy", return_value=True),
+                        mock.patch.object(podman_manager, "get_containers_using_external_disk", side_effect=lambda running_names=None: ["media_center_plex"] if running_names and "media_center_plex" in running_names else []),
+                        mock.patch.object(podman_manager, "get_disk_wake_policy", return_value="media_only"),
+                        mock.patch.object(radarr_sonarr_sync, "_is_service_online", return_value=True),
+                        mock.patch.object(disk_manager, "get_active_disk", return_value={"connected": True, "letter": "E:", "media_path": "E:/media"}),
+                        mock.patch.object(podman_manager, "ensure_podman_machine", return_value=iter([])),
+                        mock.patch.object(podman_manager, "ensure_network", return_value=iter([])),
+                        mock.patch.object(podman_manager, "ensure_external_mounts", return_value=iter([])),
+                        mock.patch.object(podman_manager, "run_command_generator", side_effect=lambda cmd, cwd=None, force_stub=None: run_cmds.append((cmd, force_stub)) or iter([])),
+                        mock.patch.object(bootstrapper, "_wait_for_http", return_value=True),
+                        mock.patch.object(bazarr_archive, "sync_archive_tags_in_arr", return_value={"radarr_tagged": 0, "radarr_untagged": 0, "sonarr_tagged": 0, "sonarr_untagged": 0}),
+                        mock.patch.object(bazarr_archive, "set_bazarr_archive_excluded", side_effect=lambda exclude=True, trigger_sync=True: excl_b.append(exclude) or {}),
+                        mock.patch.object(bazarr_archive, "_http_json", return_value={"data": []}),
+                        mock.patch.object(bazarr_archive, "_trigger_bazarr_task"),
+                        mock.patch.object(bazarr_archive, "_wait_for_bazarr_tasks", return_value=True),
+                        mock.patch.object(bazarr_archive, "_wait_for_bazarr_jobs_queue", return_value=True),
+                        mock.patch.object(bazarr_archive, "_queue_unsynced_subtitles_in_bazarr", return_value=[]),
+                        mock.patch.object(bazarr_archive, "_queue_fallback_translations_in_bazarr", return_value=[]),
+                    ):
+                        stack.enter_context(ctx)
+                    logs_b = "".join(bazarr_archive.run_archive_subtitle_scan_gen(force=True, poll_interval=0.01, max_wait=5.0))
+
+                self.assertEqual(excl_b, [False])
+                self.assertFalse(any(fs for _, fs in run_cmds))
+                self.assertFalse(bazarr_archive._scan_lock.locked())
+                self.assertIn("disk açık bırakıldı", logs_b)
+
+                # C. Transient inspect_format timeout ('unknown' mount state) in _bootstrap_bazarr never excludes podmedia-archived
+                baz_state = {
+                    "settings": {"general": {"use_radarr": False, "use_sonarr": False, "enabled_providers": []}, "radarr": {"excluded_tags": []}, "sonarr": {"excluded_tags": []}, "translator": {}},
+                    "profiles": [],
+                }
+
+                def _fake_b_http(url, method="GET", headers=None, payload=None, timeout=10, opener=None):
+                    if url.endswith("/api/system/settings") and method == "GET":
+                        return baz_state["settings"]
+                    if url.endswith("/api/system/languages/profiles") and method == "GET":
+                        return baz_state["profiles"]
+                    return {}
+
+                class _DummyBResp:
+                    def close(self):
+                        pass
+
+                def _fake_b_open(req, timeout=8):
+                    full_url = req.full_url if hasattr(req, "full_url") else str(req)
+                    if "/api/system/settings" in full_url and req.get_method() == "POST":
+                        parsed = up.parse_qs(req.data.decode("utf-8"), keep_blank_values=True)
+                        self._apply_bazarr_form(baz_state["settings"], parsed)
+                        if "languages-profiles" in parsed:
+                            baz_state["profiles"] = json.loads(parsed["languages-profiles"][0])
+                    return _DummyBResp()
+
+                with mock.patch.object(bootstrapper, "_wait_for_http", return_value=True), \
+                     mock.patch.object(bootstrapper, "_http_json", side_effect=_fake_b_http), \
+                     mock.patch.object(bootstrapper.urllib.request, "urlopen", side_effect=_fake_b_open), \
+                     mock.patch.object(container_runtime, "inspect_format", return_value=""):
+                    self.assertEqual(bazarr_archive.get_bazarr_mount_state(), "unknown")
+                    res_unk = bootstrapper._bootstrap_bazarr(wait_seconds=10, force_sync=True)
+                self.assertNotIn("bazarr:archive_stub_exclude", res_unk["changes"])
+                self.assertEqual(baz_state["settings"]["radarr"]["excluded_tags"], [])
+                self.assertEqual(baz_state["settings"]["sonarr"]["excluded_tags"], [])
+
+                # D. Maintenance worker decouples bazarr-archive-scan from app.is_busy AND action=6 (Translated) triggers Plex sync
+                import app as app_mod
+                self.assertIn("bazarr-archive-scan", app_mod.MAINTENANCE_STREAM_ACTIONS)
+                orig_get_gen = app_mod.get_action_generator
+                try:
+                    def _slow_gen(action, target):
+                        yield "step1\n"
+                        time.sleep(0.05)
+                        yield "step2\n"
+
+                    app_mod.get_action_generator = _slow_gen
+                    with app_mod._maint_lock:
+                        app_mod._maint_jobs.pop("bazarr-archive-scan", None)
+                    app_mod.is_busy = False
+                    job1 = app_mod._start_or_attach_maintenance_job("bazarr-archive-scan", "")
+                    job2 = app_mod._start_or_attach_maintenance_job("bazarr-archive-scan", "")
+                    self.assertIs(job1, job2)
+                    self.assertFalse(app_mod.is_busy)
+                    deadline_j = time.time() + 3.0
+                    while not job1["done"] and time.time() < deadline_j:
+                        time.sleep(0.01)
+                    self.assertTrue(job1["done"])
+                    self.assertEqual(job1["lines"], ["step1\n", "step2\n"])
+                    self.assertFalse(app_mod.is_busy)
+                finally:
+                    app_mod.get_action_generator = orig_get_gen
+
+                # action=6 (Translated) picks up movie in sync_new_subtitles_to_plex
+                db_path = os.path.join(tmpdir, "services", "tools", "bazarr", "config", "db", "bazarr.db")
+                os.makedirs(os.path.dirname(db_path), exist_ok=True)
+                con = sqlite3.connect(db_path)
+                con.execute("CREATE TABLE table_movies (radarrId INTEGER, title TEXT, imdbId TEXT, tmdbId INTEGER, path TEXT)")
+                con.execute("CREATE TABLE table_history_movie (id INTEGER, action INTEGER, language TEXT, provider TEXT, radarrId INTEGER, score INTEGER, score_out_of INTEGER, subtitles_path TEXT, timestamp TEXT, video_path TEXT)")
+                con.execute("CREATE TABLE table_shows (sonarrSeriesId INTEGER, title TEXT, imdbId TEXT, tvdbId INTEGER, path TEXT)")
+                con.execute("CREATE TABLE table_episodes (sonarrEpisodeId INTEGER, sonarrSeriesId INTEGER, season INTEGER, episode INTEGER, title TEXT, path TEXT)")
+                con.execute("CREATE TABLE table_history (id INTEGER, action INTEGER, language TEXT, provider TEXT, score INTEGER, score_out_of INTEGER, sonarrEpisodeId INTEGER, sonarrSeriesId INTEGER, subtitles_path TEXT, timestamp TEXT, video_path TEXT)")
+                con.execute("INSERT INTO table_movies VALUES (77, 'Translated Film', 'tt7777777', 777777, '/movies_external/Translated Film/Film.mkv')")
+                con.execute("INSERT INTO table_history_movie VALUES (1, 6, 'tr', 'gemini', 77, 100, 100, '/movies_external/Translated Film/Film.tr.srt', '2026-12-20 22:00:00.000000', '/movies_external/Translated Film/Film.mkv')")
+                con.commit()
+                con.close()
+
+                refreshed_tr = []
+                def _mock_tr_plex(url, headers=None, method="GET", payload=None, timeout=6):
+                    if url.endswith("/library/sections"):
+                        return {"MediaContainer": {"Directory": [{"key": "1", "type": "movie"}]}}
+                    if "/library/sections/1/all" in url:
+                        return {"MediaContainer": {"Metadata": [{"ratingKey": "707", "title": "Translated Film", "Guid": [{"id": "imdb://tt7777777"}], "Media": [{"Part": [{"file": "/media_external/movies/Translated Film/Film.mkv"}]}]}]}}
+                    if url.endswith("/refresh") and method == "PUT":
+                        refreshed_tr.append(url)
+                        return {}
+                    return {}
+
+                with mock.patch.object(podman_manager, "get_container_mount_mode", return_value="external"), \
+                     mock.patch.object(disk_manager, "get_active_disk", return_value={"connected": True, "letter": "E:", "media_path": os.path.join(tmpdir, "ext")}), \
+                     mock.patch.object(media_watcher, "_plex_headers", return_value={"X-Plex-Token": "tok"}), \
+                     mock.patch.object(bazarr_archive, "_http_json", side_effect=_mock_tr_plex):
+                    tr_res = bazarr_archive.sync_new_subtitles_to_plex(since_iso="2026-12-20 00:00:00", refresh_wait=0, full_audit=False)
+                self.assertEqual(tr_res["refreshed_movies"], 1)
+                self.assertTrue(any("/707/refresh" in u for u in refreshed_tr))
+            finally:
+                bazarr_archive.PROJECT_ROOT = orig_root
+                bazarr_archive.CONFIG_FILE = orig_cfg
+                bazarr_archive.STATE_FILE = orig_state
+                bootstrapper.PROJECT_ROOT = orig_b_root
+                bootstrapper.CONFIG_FILE = orig_b_cfg
+                features.PROJECT_ROOT = orig_f_root
+                features.CONFIG_FILE = orig_f_cfg
+                bootstrapper.radarr_sonarr_sync.RADARR_DIR = orig_r_dir
+                bootstrapper.radarr_sonarr_sync.SONARR_DIR = orig_s_dir
+
+    def test_wrong_audio_dub_import_recovery_and_safety_guards(self):
+        import contextlib
+        import features
+        import media_watcher
+        import podman_manager
+        import radarr_sonarr_sync
+
+        self.assertTrue(media_watcher._is_confirmed_wrong_audio_file("French", {"audioLanguages": ["rus", "ger"]}))
+        self.assertTrue(media_watcher._is_confirmed_wrong_audio_file("French", {"audioLanguages": "rus/ger"}))
+        self.assertTrue(media_watcher._is_confirmed_wrong_audio_file("Korean", {"audioStreams": [{"language": "eng"}]}))
+        self.assertFalse(media_watcher._is_confirmed_wrong_audio_file("French", {"audioLanguages": ["und"]}))
+        self.assertFalse(media_watcher._is_confirmed_wrong_audio_file("Persian", {"audioStreams": [{"language": "und"}]}))
+        self.assertFalse(media_watcher._is_confirmed_wrong_audio_file("English", {"audioLanguages": ["ita", "eng"]}))
+        self.assertFalse(media_watcher._is_confirmed_wrong_audio_file("Unknown", {"audioLanguages": ["ger"]}))
+        self.assertFalse(media_watcher._is_confirmed_wrong_audio_file("French", {"audioLanguages": []}))
+
+        orig_rdir = radarr_sonarr_sync.RADARR_DIR
+        orig_sdir = radarr_sonarr_sync.SONARR_DIR
+        orig_attempts = dict(media_watcher._wrong_audio_attempts)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            try:
+                rdir = os.path.join(tmpdir, "radarr")
+                sdir = os.path.join(tmpdir, "sonarr")
+                os.makedirs(rdir, exist_ok=True)
+                os.makedirs(sdir, exist_ok=True)
+                with open(os.path.join(rdir, "config.xml"), "w", encoding="utf-8") as fp:
+                    fp.write("<Config><ApiKey>rkey_dub</ApiKey></Config>")
+                with open(os.path.join(sdir, "config.xml"), "w", encoding="utf-8") as fp:
+                    fp.write("<Config><ApiKey>skey_dub</ApiKey></Config>")
+                radarr_sonarr_sync.RADARR_DIR = rdir
+                radarr_sonarr_sync.SONARR_DIR = sdir
+
+                # 1. Stub mode skips external items cleanly
+                media_watcher._wrong_audio_attempts.clear()
+                stub_calls = []
+
+                def _mock_stub_api(base_url, key, ep, method="GET", payload=None, timeout=10):
+                    if method != "GET":
+                        stub_calls.append((method, ep))
+                    if ep == "/api/v3/series":
+                        return [{"id": 15, "title": "The Bureau", "path": "/tv_external/The Bureau", "originalLanguage": {"name": "French"}, "statistics": {"episodeFileCount": 10}}]
+                    if ep == "/api/v3/movie":
+                        return [{"id": 21, "title": "Oldboy", "path": "/movies_external/Oldboy", "hasFile": True, "originalLanguage": {"name": "Korean"}, "movieFile": {"id": 91, "mediaInfo": {"audioStreams": [{"language": "eng"}]}}}]
+                    return []
+
+                with contextlib.ExitStack() as stack:
+                    for ctx in (
+                        mock.patch.object(features, "get_features", return_value={"enable_downloads": True}),
+                        mock.patch.object(radarr_sonarr_sync, "_is_service_online", return_value=True),
+                        mock.patch.object(podman_manager, "get_container_mount_mode", return_value="stub"),
+                        mock.patch.object(radarr_sonarr_sync, "_api_request", side_effect=_mock_stub_api),
+                    ):
+                        stack.enter_context(ctx)
+                    res_stub = media_watcher.recover_wrong_audio_imports(max_retries_per_item=2)
+                self.assertEqual(res_stub["episodes_replaced"], 0)
+                self.assertEqual(res_stub["movies_replaced"], 0)
+                self.assertEqual(stub_calls, [])
+
+                # 2. External mode blocklists, deletes dubbed S01 & movie 21, preserves S05 ('und') & movie 22 ('und'), enforces retry cap
+                media_watcher._wrong_audio_attempts.clear()
+                ops = []
+
+                def _mock_ext_api(base_url, key, ep, method="GET", payload=None, timeout=10):
+                    if method != "GET":
+                        ops.append((method, base_url, ep, payload))
+                        return {}
+                    if ep == "/api/v3/series":
+                        return [{"id": 15, "title": "The Bureau", "path": "/tv_external/The Bureau", "originalLanguage": {"name": "French"}, "statistics": {"episodeFileCount": 3}}]
+                    if ep == "/api/v3/episodefile?seriesId=15":
+                        return [
+                            {"id": 101, "seasonNumber": 1, "mediaInfo": {"audioLanguages": ["rus", "ger"]}},
+                            {"id": 102, "seasonNumber": 1, "mediaInfo": {"audioLanguages": ["rus", "ger"]}},
+                            {"id": 501, "seasonNumber": 5, "mediaInfo": {"audioLanguages": ["und"]}},
+                        ]
+                    if ep == "/api/v3/episode?seriesId=15":
+                        return [
+                            {"id": 1001, "seasonNumber": 1, "episodeFileId": 101},
+                            {"id": 1002, "seasonNumber": 1, "episodeFileId": 102},
+                            {"id": 5001, "seasonNumber": 5, "episodeFileId": 501},
+                        ]
+                    if ep == "/api/v3/history/series?seriesId=15&eventType=1":
+                        return [
+                            {"id": 253, "episodeId": 1001, "downloadId": "HASH1", "sourceTitle": "Le.Bureau.S01.RUS.GER"},
+                            {"id": 252, "episodeId": 1002, "downloadId": "HASH1", "sourceTitle": "Le.Bureau.S01.RUS.GER"},
+                        ]
+                    if ep == "/api/v3/movie":
+                        return [
+                            {"id": 21, "title": "Oldboy", "path": "/movies_external/Oldboy", "monitored": True, "hasFile": True, "originalLanguage": {"name": "Korean"}, "movieFile": {"id": 91, "mediaInfo": {"audioStreams": [{"language": "eng"}]}}},
+                            {"id": 22, "title": "The Salesman", "path": "/movies_external/The Salesman", "monitored": True, "hasFile": True, "originalLanguage": {"name": "Persian"}, "movieFile": {"id": 92, "mediaInfo": {"audioStreams": [{"language": "und"}]}}},
+                        ]
+                    if ep == "/api/v3/history/movie?movieId=21&eventType=1":
+                        return [{"id": 888, "movieId": 21, "sourceTitle": "Oldboy.ENG.DUB"}]
+                    return []
+
+                with contextlib.ExitStack() as stack:
+                    for ctx in (
+                        mock.patch.object(features, "get_features", return_value={"enable_downloads": True}),
+                        mock.patch.object(radarr_sonarr_sync, "_is_service_online", return_value=True),
+                        mock.patch.object(podman_manager, "get_container_mount_mode", return_value="external"),
+                        mock.patch.object(radarr_sonarr_sync, "_api_request", side_effect=_mock_ext_api),
+                    ):
+                        stack.enter_context(ctx)
+                    r1 = media_watcher.recover_wrong_audio_imports(max_retries_per_item=2)
+                    r2 = media_watcher.recover_wrong_audio_imports(max_retries_per_item=2)
+                    r3 = media_watcher.recover_wrong_audio_imports(max_retries_per_item=2)
+
+                self.assertEqual(r1["episodes_replaced"], 2)
+                self.assertEqual(r1["movies_replaced"], 1)
+                self.assertEqual(r1["blocklisted"], 2)
+                self.assertEqual(r2["episodes_replaced"], 2)
+                self.assertEqual(r3["episodes_replaced"], 0)
+                self.assertEqual(r3["movies_replaced"], 0)
+                endpoints = [(m, e) for m, _, e, _ in ops]
+                self.assertIn(("POST", "/api/v3/history/failed/253"), endpoints)
+                self.assertIn(("DELETE", "/api/v3/episodefile/101"), endpoints)
+                self.assertIn(("DELETE", "/api/v3/episodefile/102"), endpoints)
+                self.assertNotIn(("DELETE", "/api/v3/episodefile/501"), endpoints)
+                self.assertIn(("PUT", "/api/v3/episode/monitor"), endpoints)
+                self.assertIn(("POST", "/api/v3/history/failed/888"), endpoints)
+                self.assertIn(("DELETE", "/api/v3/moviefile/91"), endpoints)
+                self.assertNotIn(("DELETE", "/api/v3/moviefile/92"), endpoints)
+                self.assertTrue(any(e == "/api/v3/command" and p == {"name": "SeasonSearch", "seriesId": 15, "seasonNumber": 1} for _, _, e, p in ops))
+                self.assertTrue(any(e == "/api/v3/command" and p == {"name": "MoviesSearch", "movieIds": [21]} for _, _, e, p in ops))
+            finally:
+                radarr_sonarr_sync.RADARR_DIR = orig_rdir
+                radarr_sonarr_sync.SONARR_DIR = orig_sdir
+                media_watcher._wrong_audio_attempts.clear()
+                media_watcher._wrong_audio_attempts.update(orig_attempts)
 
     def test_no_personal_leaks_in_tracked_files(self):
         import re

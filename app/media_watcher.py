@@ -1,4 +1,5 @@
 import os
+import re
 import time
 import threading
 import subprocess
@@ -148,6 +149,7 @@ class MediaWatcher(threading.Thread):
         self.last_bazarr_archive_check = 0
         self.last_plex_sub_sync = 0
         self.last_stalled_check = 0
+        self.last_wrong_audio_check = 0
         self.import_list_sync_interval = self._load_sync_interval()
         self.watched_media_action = _read_watched_media_action()
         self.watched_movie_action = _read_watched_movie_action()
@@ -496,6 +498,14 @@ class MediaWatcher(threading.Thread):
                 threading.Thread(
                     target=recover_stalled_torrents,
                     kwargs={"stalled_hours": self.stalled_torrent_hours},
+                    daemon=True,
+                ).start()
+
+            # Periodic Original-Audio Verification (auto-replaces mislabeled foreign-dubbed imports)
+            if _cur_feats.get("enable_downloads", True) and (now_ts - self.last_wrong_audio_check >= 600):
+                self.last_wrong_audio_check = now_ts
+                threading.Thread(
+                    target=recover_wrong_audio_imports,
                     daemon=True,
                 ).start()
 
@@ -1216,6 +1226,338 @@ def recover_stalled_torrents(stalled_hours=None, min_low_progress_minutes=30, dr
         return {"status": "ok", "checked": len(torrents), "recovered": recovered, "skipped": skipped}
     finally:
         _stalled_recovery_lock.release()
+
+
+_wrong_audio_lock = threading.Lock()
+_wrong_audio_attempts = {}  # attempt_key -> list of epoch timestamps within 24h
+
+_ORIG_LANG_ISO_MAP = {
+    "english": frozenset({"en", "eng", "english"}),
+    "french": frozenset({"fr", "fre", "fra", "french"}),
+    "german": frozenset({"de", "ger", "deu", "german"}),
+    "italian": frozenset({"it", "ita", "italian"}),
+    "spanish": frozenset({"es", "spa", "spanish"}),
+    "russian": frozenset({"ru", "rus", "russian"}),
+    "turkish": frozenset({"tr", "tur", "turkish"}),
+    "persian": frozenset({"fa", "per", "fas", "persian", "farsi"}),
+    "korean": frozenset({"ko", "kor", "korean"}),
+    "japanese": frozenset({"ja", "jpn", "japanese"}),
+    "chinese": frozenset({"zh", "chi", "zho", "cmn", "yue", "chinese", "mandarin", "cantonese"}),
+    "swedish": frozenset({"sv", "swe", "swedish"}),
+    "finnish": frozenset({"fi", "fin", "finnish"}),
+    "norwegian": frozenset({"no", "nor", "nob", "nno", "norwegian"}),
+    "danish": frozenset({"da", "dan", "danish"}),
+    "portuguese": frozenset({"pt", "por", "portuguese"}),
+    "arabic": frozenset({"ar", "ara", "arabic"}),
+    "hindi": frozenset({"hi", "hin", "hindi"}),
+    "bengali": frozenset({"bn", "ben", "bengali"}),
+    "dutch": frozenset({"nl", "dut", "nld", "dutch"}),
+    "polish": frozenset({"pl", "pol", "polish"}),
+    "czech": frozenset({"cs", "cze", "ces", "czech"}),
+    "greek": frozenset({"el", "gre", "ell", "greek"}),
+    "hebrew": frozenset({"he", "heb", "iw", "hebrew"}),
+    "thai": frozenset({"th", "tha", "thai"}),
+    "vietnamese": frozenset({"vi", "vie", "vietnamese"}),
+    "indonesian": frozenset({"id", "ind", "indonesian"}),
+    "romanian": frozenset({"ro", "rum", "ron", "romanian"}),
+    "hungarian": frozenset({"hu", "hun", "hungarian"}),
+    "ukrainian": frozenset({"uk", "ukr", "ukrainian"}),
+    "icelandic": frozenset({"is", "ice", "isl", "icelandic"}),
+    "catalan": frozenset({"ca", "cat", "catalan"}),
+    "tamil": frozenset({"ta", "tam", "tamil"}),
+    "telugu": frozenset({"te", "tel", "telugu"}),
+    "malayalam": frozenset({"ml", "mal", "malayalam"}),
+}
+_UNSPECIFIED_AUDIO_TOKENS = frozenset({"", "und", "unknown", "zxx", "mul", "mis", "qaa", "none", "null"})
+
+
+def _extract_media_info_audio_langs(media_info):
+    """Extracts lowercase audio language codes from Sonarr or Radarr MediaInfo metadata."""
+    if not isinstance(media_info, dict):
+        return []
+    raw_streams = media_info.get("audioStreams")
+    if isinstance(raw_streams, list) and raw_streams:
+        tokens = []
+        for st in raw_streams:
+            if isinstance(st, dict):
+                tokens.append(str(st.get("language") or "").strip().lower())
+            else:
+                tokens.append(str(st or "").strip().lower())
+        return tokens
+    al = media_info.get("audioLanguages")
+    if isinstance(al, list):
+        tokens = []
+        for item in al:
+            if isinstance(item, dict):
+                tokens.append(str(item.get("language") or item.get("name") or "").strip().lower())
+            else:
+                parts = re.split(r"[/,;]+", str(item or "").strip().lower())
+                if parts == [""]:
+                    tokens.append("")
+                else:
+                    tokens.extend(p.strip() for p in parts if p.strip())
+        return tokens
+    if isinstance(al, str):
+        raw = al.strip().lower()
+        if raw:
+            return [p.strip() for p in re.split(r"[/,;]+", raw) if p.strip()]
+    return []
+
+
+def _is_confirmed_wrong_audio_file(orig_lang_name, media_info):
+    """Returns True ONLY when every audio track is explicitly tagged and NONE matches original language."""
+    lang_key = str(orig_lang_name or "").strip().lower()
+    expected = _ORIG_LANG_ISO_MAP.get(lang_key)
+    if not expected:
+        return False
+    langs = _extract_media_info_audio_langs(media_info)
+    if not langs:
+        return False
+    if any(t in _UNSPECIFIED_AUDIO_TOKENS for t in langs):
+        return False
+    if any(t in expected for t in langs):
+        return False
+    return True
+
+
+def _recent_wrong_audio_attempts(attempt_key, now_ts):
+    recent = [ts for ts in _wrong_audio_attempts.get(attempt_key, []) if (now_ts - ts) < 86400.0]
+    _wrong_audio_attempts[attempt_key] = recent
+    return recent
+
+
+def recover_wrong_audio_imports(max_retries_per_item=2, dry_run=False):
+    """Detects mislabeled foreign-dubbed imports (zero original audio streams), blocklists the grab,
+    deletes the dubbed file, keeps the item monitored, and triggers an original-language re-search."""
+    summary = {"status": "ok", "movies_replaced": 0, "episodes_replaced": 0, "blocklisted": 0, "items": []}
+    if not _wrong_audio_lock.acquire(blocking=False):
+        return {"status": "busy", **summary}
+
+    try:
+        import features
+        import podman_manager
+        import radarr_sonarr_sync
+
+        feats = features.get_features()
+        if not feats.get("enable_downloads", True):
+            return {"status": "skipped", "reason": "disabled", **summary}
+
+        now_ts = time.time()
+
+        # 1. Sonarr check
+        skey = radarr_sonarr_sync._get_api_key(os.path.join(radarr_sonarr_sync.SONARR_DIR, "config.xml"))
+        surl = "http://127.0.0.1:8989"
+        if skey and radarr_sonarr_sync._is_service_online(surl, skey):
+            sonarr_stub = podman_manager.get_container_mount_mode("media_center_sonarr") == "stub"
+            try:
+                series_list = radarr_sonarr_sync._api_request(surl, skey, "/api/v3/series", timeout=10) or []
+            except Exception:
+                series_list = []
+
+            for s in series_list:
+                if not isinstance(s, dict) or not s.get("id"):
+                    continue
+                sid = int(s["id"])
+                ep_cnt = int((s.get("statistics") or {}).get("episodeFileCount") or 0)
+                orig_name = str((s.get("originalLanguage") or {}).get("name") or "").strip()
+                spath = str(s.get("path") or "")
+                if ep_cnt <= 0 or not orig_name or orig_name.lower() not in _ORIG_LANG_ISO_MAP:
+                    continue
+                if sonarr_stub and (spath.startswith("/tv_external/") or spath.startswith("/series_external/")):
+                    continue
+
+                try:
+                    ep_files = radarr_sonarr_sync._api_request(surl, skey, f"/api/v3/episodefile?seriesId={sid}", timeout=10) or []
+                except Exception:
+                    continue
+                if not ep_files:
+                    continue
+
+                bad_efs = [ef for ef in ep_files if isinstance(ef, dict) and ef.get("id") and _is_confirmed_wrong_audio_file(orig_name, ef.get("mediaInfo"))]
+                if not bad_efs:
+                    continue
+
+                try:
+                    eps = radarr_sonarr_sync._api_request(surl, skey, f"/api/v3/episode?seriesId={sid}", timeout=10) or []
+                except Exception:
+                    eps = []
+
+                ef_to_eps = {}
+                for ep in eps:
+                    if isinstance(ep, dict) and ep.get("episodeFileId"):
+                        ef_to_eps.setdefault(int(ep["episodeFileId"]), []).append(ep)
+
+                by_season = {}
+                for ef in bad_efs:
+                    ef_id = int(ef["id"])
+                    matched_eps = ef_to_eps.get(ef_id) or []
+                    if matched_eps:
+                        snum = int(matched_eps[0].get("seasonNumber") if matched_eps[0].get("seasonNumber") is not None else ef.get("seasonNumber") or 0)
+                    else:
+                        snum = int(ef.get("seasonNumber") or 0)
+                    bucket = by_season.setdefault(snum, {"ef_ids": [], "ep_ids": []})
+                    bucket["ef_ids"].append(ef_id)
+                    for ep in matched_eps:
+                        if ep.get("id") and int(ep["id"]) not in bucket["ep_ids"]:
+                            bucket["ep_ids"].append(int(ep["id"]))
+
+                try:
+                    hist_rows = radarr_sonarr_sync._api_request(surl, skey, f"/api/v3/history/series?seriesId={sid}&eventType=1", timeout=25) or []
+                except Exception:
+                    hist_rows = []
+
+                for snum, bucket in sorted(by_season.items()):
+                    attempt_key = f"sonarr:{sid}:{snum}"
+                    if len(_recent_wrong_audio_attempts(attempt_key, now_ts)) >= max_retries_per_item:
+                        continue
+
+                    ep_set = set(bucket["ep_ids"])
+                    seen_releases = set()
+                    fail_hist_ids = []
+                    for hr in hist_rows:
+                        if not isinstance(hr, dict) or not hr.get("id"):
+                            continue
+                        h_ep = hr.get("episodeId")
+                        if ep_set and (h_ep not in ep_set):
+                            continue
+                        rel_key = str(hr.get("downloadId") or hr.get("sourceTitle") or hr["id"])
+                        if rel_key in seen_releases:
+                            continue
+                        seen_releases.add(rel_key)
+                        fail_hist_ids.append(int(hr["id"]))
+                        if len(fail_hist_ids) >= 3:
+                            break
+
+                    if not dry_run:
+                        for hid in fail_hist_ids:
+                            try:
+                                radarr_sonarr_sync._api_request(surl, skey, f"/api/v3/history/failed/{hid}", method="POST", timeout=10)
+                                summary["blocklisted"] += 1
+                            except Exception:
+                                pass
+                        for ef_id in bucket["ef_ids"]:
+                            try:
+                                radarr_sonarr_sync._api_request(surl, skey, f"/api/v3/episodefile/{ef_id}", method="DELETE", timeout=20)
+                                summary["episodes_replaced"] += 1
+                            except Exception:
+                                pass
+                        if bucket["ep_ids"]:
+                            try:
+                                radarr_sonarr_sync._api_request(
+                                    surl,
+                                    skey,
+                                    "/api/v3/episode/monitor",
+                                    method="PUT",
+                                    payload={"episodeIds": bucket["ep_ids"], "monitored": True},
+                                    timeout=10,
+                                )
+                            except Exception:
+                                pass
+                        try:
+                            if len(bucket["ep_ids"]) >= 2 or len(bucket["ef_ids"]) >= 2:
+                                radarr_sonarr_sync._api_request(
+                                    surl,
+                                    skey,
+                                    "/api/v3/command",
+                                    method="POST",
+                                    payload={"name": "SeasonSearch", "seriesId": sid, "seasonNumber": snum},
+                                    timeout=10,
+                                )
+                            elif bucket["ep_ids"]:
+                                radarr_sonarr_sync._api_request(
+                                    surl,
+                                    skey,
+                                    "/api/v3/command",
+                                    method="POST",
+                                    payload={"name": "EpisodeSearch", "episodeIds": bucket["ep_ids"]},
+                                    timeout=10,
+                                )
+                        except Exception:
+                            pass
+                        _wrong_audio_attempts.setdefault(attempt_key, []).append(now_ts)
+
+                    summary["items"].append(f"{s.get('title', sid)} S{snum:02d}")
+                    print(
+                        f"🧹 [OrigAudioGuard] Replaced {len(bucket['ef_ids'])} dubbed episode file(s) for "
+                        f"'{s.get('title')}' S{snum:02d} (expected {orig_name}; blocklisted & searching original)."
+                    )
+
+        # 2. Radarr check
+        rkey = radarr_sonarr_sync._get_api_key(os.path.join(radarr_sonarr_sync.RADARR_DIR, "config.xml"))
+        rurl = "http://127.0.0.1:7878"
+        if rkey and radarr_sonarr_sync._is_service_online(rurl, rkey):
+            radarr_stub = podman_manager.get_container_mount_mode("media_center_radarr") == "stub"
+            try:
+                movies = radarr_sonarr_sync._api_request(rurl, rkey, "/api/v3/movie", timeout=12) or []
+            except Exception:
+                movies = []
+
+            for m in movies:
+                if not isinstance(m, dict) or not m.get("id") or not m.get("hasFile"):
+                    continue
+                mf = m.get("movieFile") or {}
+                mf_id = mf.get("id") or m.get("movieFileId")
+                orig_name = str((m.get("originalLanguage") or {}).get("name") or "").strip()
+                mpath = str(m.get("path") or "")
+                if not mf_id or not orig_name or orig_name.lower() not in _ORIG_LANG_ISO_MAP:
+                    continue
+                if radarr_stub and mpath.startswith("/movies_external/"):
+                    continue
+                if not _is_confirmed_wrong_audio_file(orig_name, mf.get("mediaInfo")):
+                    continue
+
+                mid = int(m["id"])
+                attempt_key = f"radarr:{mid}"
+                if len(_recent_wrong_audio_attempts(attempt_key, now_ts)) >= max_retries_per_item:
+                    continue
+
+                try:
+                    mhist = radarr_sonarr_sync._api_request(rurl, rkey, f"/api/v3/history/movie?movieId={mid}&eventType=1", timeout=25) or []
+                except Exception:
+                    mhist = []
+                grab_hid = next((int(h["id"]) for h in mhist if isinstance(h, dict) and h.get("id")), None)
+
+                if not dry_run:
+                    if grab_hid is not None:
+                        try:
+                            radarr_sonarr_sync._api_request(rurl, rkey, f"/api/v3/history/failed/{grab_hid}", method="POST", timeout=10)
+                            summary["blocklisted"] += 1
+                        except Exception:
+                            pass
+                    try:
+                        radarr_sonarr_sync._api_request(rurl, rkey, f"/api/v3/moviefile/{int(mf_id)}", method="DELETE", timeout=20)
+                        summary["movies_replaced"] += 1
+                    except Exception:
+                        pass
+                    if not m.get("monitored"):
+                        try:
+                            m_upd = dict(m)
+                            m_upd["monitored"] = True
+                            radarr_sonarr_sync._api_request(rurl, rkey, f"/api/v3/movie/{mid}", method="PUT", payload=m_upd, timeout=10)
+                        except Exception:
+                            pass
+                    try:
+                        radarr_sonarr_sync._api_request(
+                            rurl,
+                            rkey,
+                            "/api/v3/command",
+                            method="POST",
+                            payload={"name": "MoviesSearch", "movieIds": [mid]},
+                            timeout=10,
+                        )
+                    except Exception:
+                        pass
+                    _wrong_audio_attempts.setdefault(attempt_key, []).append(now_ts)
+
+                summary["items"].append(str(m.get("title") or mid))
+                print(
+                    f"🧹 [OrigAudioGuard] Replaced dubbed movie '{m.get('title')}' "
+                    f"(expected {orig_name}; blocklisted & searching original)."
+                )
+
+        return summary
+    finally:
+        _wrong_audio_lock.release()
 
 
 _watched_cleanup_lock = threading.Lock()

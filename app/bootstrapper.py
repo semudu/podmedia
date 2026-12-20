@@ -707,6 +707,42 @@ DEFAULT_FREE_BAZARR_PROVIDERS = [
 ]
 
 DESIRED_SUBZERO_MODS = ("common", "remove_tags", "OCR_fixes", "remove_HI")
+VALID_BAZARR_TRANSLATORS = ("off", "google_translate", "gemini", "openai_compatible")
+DEFAULT_GEMINI_MODEL = "gemini-flash-lite-latest"
+RETIRED_GEMINI_MODELS = {"gemini-2.0-flash", "gemini-2.5-flash"}
+DEFAULT_GEMINI_BATCH_SIZE = 100
+
+
+def _normalize_bazarr_translator_mode(val):
+    m = str(val or "off").strip().lower()
+    return m if m in VALID_BAZARR_TRANSLATORS else "off"
+
+
+def _normalize_gemini_model(val):
+    model = str(val or "").strip()
+    if not model or model.lower() in RETIRED_GEMINI_MODELS:
+        return DEFAULT_GEMINI_MODEL
+    return model
+
+
+def _normalize_iso_lang2(val, default="en"):
+    code = str(val or "").strip().lower()
+    if len(code) == 2 and code.isalpha():
+        return code
+    return default
+
+
+def _parse_gemini_keys(raw):
+    if isinstance(raw, (list, tuple)):
+        parts = raw
+    else:
+        parts = re.split(r"[,;\r\n]+", str(raw or ""))
+    keys = []
+    for part in parts:
+        k = str(part or "").strip()
+        if k and k not in keys:
+            keys.append(k)
+    return keys
 
 
 def _read_bazarr_creds():
@@ -720,6 +756,20 @@ def _read_bazarr_creds():
         "opensubtitles_user": cfg.get("bazarr", "opensubtitles_user", fallback="").strip(),
         "opensubtitles_pass": cfg.get("bazarr", "opensubtitles_pass", fallback="").strip(),
         "subdl_api_key": cfg.get("bazarr", "subdl_api_key", fallback="").strip(),
+        "translator_mode": _normalize_bazarr_translator_mode(
+            cfg.get("bazarr", "translator_mode", fallback="off")
+        ),
+        "translator_source_lang": _normalize_iso_lang2(
+            cfg.get("bazarr", "translator_source_lang", fallback="en"),
+            default="en",
+        ),
+        "gemini_keys": _parse_gemini_keys(cfg.get("bazarr", "gemini_api_key", fallback="")),
+        "gemini_model": _normalize_gemini_model(
+            cfg.get("bazarr", "gemini_model", fallback=DEFAULT_GEMINI_MODEL)
+        ),
+        "openai_base_url": cfg.get("bazarr", "openai_base_url", fallback="").strip(),
+        "openai_model": cfg.get("bazarr", "openai_model", fallback="").strip(),
+        "openai_api_key": cfg.get("bazarr", "openai_api_key", fallback="").strip(),
     }
 
 
@@ -1099,6 +1149,88 @@ def _sync_bazarr_quality_and_subsync(settings, form_pairs, changes):
     return dirty
 
 
+def _sync_bazarr_translator(settings, b_creds, form_pairs, changes):
+    """Configures Bazarr 1.6.3 built-in fallback subtitle translation (Google Translate, Gemini, or OpenAI-compatible)."""
+    cur = settings.get("translator") or {}
+    mode = b_creds.get("translator_mode", "off")
+    if mode == "off":
+        if bool(cur.get("translate_fallback_enabled")):
+            form_pairs.append(("settings-translator-translate_fallback_enabled", "false"))
+            changes.append("bazarr:translator_off")
+            return True
+        return False
+
+    effective_keys = b_creds.get("gemini_keys") or _as_str_list(cur.get("gemini_keys"))
+    eff_oai_url = b_creds.get("openai_base_url") or str(cur.get("openai_base_url") or "").strip()
+    eff_oai_model = b_creds.get("openai_model") or str(cur.get("openai_model") or "").strip()
+    can_enable = (
+        (mode == "google_translate")
+        or (mode == "gemini" and bool(effective_keys))
+        or (mode == "openai_compatible" and bool(eff_oai_url and eff_oai_model))
+    )
+
+    dirty = False
+    if bool(cur.get("translate_fallback_enabled")) != bool(can_enable):
+        form_pairs.append(("settings-translator-translate_fallback_enabled", "true" if can_enable else "false"))
+        dirty = True
+
+    src_lang = b_creds.get("translator_source_lang", "en")
+    if str(cur.get("translate_fallback_source_language") or "").strip().lower() != src_lang:
+        form_pairs.append(("settings-translator-translate_fallback_source_language", src_lang))
+        dirty = True
+
+    if str(cur.get("translator_type") or "").strip().lower() != mode:
+        form_pairs.append(("settings-translator-translator_type", mode))
+        dirty = True
+
+    try:
+        cur_score = int(cur.get("default_score") or 0)
+    except (TypeError, ValueError):
+        cur_score = 0
+    if cur_score != 50:
+        form_pairs.append(("settings-translator-default_score", "50"))
+        dirty = True
+
+    if mode == "gemini":
+        gem_model = b_creds.get("gemini_model") or DEFAULT_GEMINI_MODEL
+        if str(cur.get("gemini_model") or "").strip() != gem_model:
+            form_pairs.append(("settings-translator-gemini_model", gem_model))
+            dirty = True
+        try:
+            cur_gb = int(cur.get("gemini_batch_size") or 0)
+        except (TypeError, ValueError):
+            cur_gb = 0
+        if cur_gb != DEFAULT_GEMINI_BATCH_SIZE:
+            form_pairs.append(("settings-translator-gemini_batch_size", str(DEFAULT_GEMINI_BATCH_SIZE)))
+            dirty = True
+        if b_creds.get("gemini_keys") and _as_str_list(cur.get("gemini_keys")) != b_creds["gemini_keys"]:
+            for gkey in b_creds["gemini_keys"]:
+                form_pairs.append(("settings-translator-gemini_keys", gkey))
+            dirty = True
+
+    elif mode == "openai_compatible":
+        if b_creds.get("openai_base_url") and str(cur.get("openai_base_url") or "") != b_creds["openai_base_url"]:
+            form_pairs.append(("settings-translator-openai_base_url", b_creds["openai_base_url"]))
+            dirty = True
+        if b_creds.get("openai_model") and str(cur.get("openai_model") or "") != b_creds["openai_model"]:
+            form_pairs.append(("settings-translator-openai_model", b_creds["openai_model"]))
+            dirty = True
+        if b_creds.get("openai_api_key") and str(cur.get("openai_api_key") or "") != b_creds["openai_api_key"]:
+            form_pairs.append(("settings-translator-openai_api_key", b_creds["openai_api_key"]))
+            dirty = True
+        try:
+            cur_ob = int(cur.get("openai_batch_size") or 0)
+        except (TypeError, ValueError):
+            cur_ob = 0
+        if cur_ob != 12:
+            form_pairs.append(("settings-translator-openai_batch_size", "12"))
+            dirty = True
+
+    if dirty:
+        changes.append(f"bazarr:translator_{mode}")
+    return dirty
+
+
 def _sync_bazarr_media_server(settings, bazarr_key, hdrs, form_pairs, changes, force_sync=False):
     """Aligns Bazarr's built-in Plex or Jellyfin integration with PodMedia's active media_server."""
     media_server = features.get_features().get("media_server", "jellyfin")
@@ -1329,11 +1461,26 @@ def _bootstrap_bazarr(wait_seconds=35, force_sync=False):
         # 2. Ensure free zero-auth subtitle providers + optional OpenSubtitles.com / SubDL are enabled
         existing_providers = [str(p).strip() for p in (gen.get("enabled_providers") or []) if str(p).strip()]
         b_creds = _read_bazarr_creds()
+        trans_cur = settings.get("translator") or {}
+        eff_gem_keys = b_creds["gemini_keys"] or _as_str_list(trans_cur.get("gemini_keys"))
+        eff_oai_url = b_creds["openai_base_url"] or str(trans_cur.get("openai_base_url") or "").strip()
+        eff_oai_model = b_creds["openai_model"] or str(trans_cur.get("openai_model") or "").strip()
+        llm_fallback_active = (
+            (b_creds["translator_mode"] == "gemini" and bool(eff_gem_keys))
+            or (b_creds["translator_mode"] == "openai_compatible" and bool(eff_oai_url and eff_oai_model))
+        )
+
         desired_providers = list(existing_providers)
         if not desired_providers or force_sync:
             for prov in DEFAULT_FREE_BAZARR_PROVIDERS:
+                if llm_fallback_active and prov == "subtitlecat":
+                    continue
                 if prov not in desired_providers:
                     desired_providers.append(prov)
+        if llm_fallback_active and "subtitlecat" in desired_providers:
+            desired_providers = [p for p in desired_providers if p != "subtitlecat"]
+            if not desired_providers:
+                desired_providers = [p for p in DEFAULT_FREE_BAZARR_PROVIDERS if p != "subtitlecat"]
 
         if b_creds["opensubtitles_user"] and b_creds["opensubtitles_pass"]:
             if "opensubtitlescom" not in desired_providers:
@@ -1429,26 +1576,39 @@ def _bootstrap_bazarr(wait_seconds=35, force_sync=False):
         if _sync_bazarr_quality_and_subsync(settings, form_pairs, changes):
             need_update = True
 
+        if _sync_bazarr_translator(settings, b_creds, form_pairs, changes):
+            need_update = True
+
         if _sync_bazarr_media_server(settings, bazarr_key, hdrs, form_pairs, changes, force_sync=force_sync):
             need_update = True
 
         try:
             import bazarr_archive
             if not bazarr_archive._scan_lock.locked():
-                ext_healthy = bazarr_archive.is_bazarr_mount_healthy_external()
+                mount_state = bazarr_archive.get_bazarr_mount_state()
                 rad_excl = [str(t).strip() for t in (rad_cfg.get("excluded_tags") or []) if str(t).strip()]
                 son_excl = [str(t).strip() for t in (son_cfg.get("excluded_tags") or []) if str(t).strip()]
-                rad_next = bazarr_archive._compute_excluded_tags(rad_excl, exclude=(not ext_healthy))
-                son_next = bazarr_archive._compute_excluded_tags(son_excl, exclude=(not ext_healthy))
-                if rad_next != rad_excl or son_next != son_excl:
-                    for tag_val in (rad_next or [""]):
-                        form_pairs.append(("settings-radarr-excluded_tags", tag_val))
-                    for tag_val in (son_next or [""]):
-                        form_pairs.append(("settings-sonarr-excluded_tags", tag_val))
-                    need_update = True
-                    changes.append("bazarr:archive_ext_include" if ext_healthy else "bazarr:archive_stub_exclude")
-                if not ext_healthy:
+                if mount_state == "stub":
+                    rad_next = bazarr_archive._compute_excluded_tags(rad_excl, exclude=True)
+                    son_next = bazarr_archive._compute_excluded_tags(son_excl, exclude=True)
+                    if rad_next != rad_excl or son_next != son_excl:
+                        for tag_val in (rad_next or [""]):
+                            form_pairs.append(("settings-radarr-excluded_tags", tag_val))
+                        for tag_val in (son_next or [""]):
+                            form_pairs.append(("settings-sonarr-excluded_tags", tag_val))
+                        need_update = True
+                        changes.append("bazarr:archive_stub_exclude")
                     threading.Thread(target=bazarr_archive.sync_archive_tags_in_arr, daemon=True).start()
+                elif mount_state == "external" and bazarr_archive.is_bazarr_mount_healthy_external():
+                    rad_next = bazarr_archive._compute_excluded_tags(rad_excl, exclude=False)
+                    son_next = bazarr_archive._compute_excluded_tags(son_excl, exclude=False)
+                    if rad_next != rad_excl or son_next != son_excl:
+                        for tag_val in (rad_next or [""]):
+                            form_pairs.append(("settings-radarr-excluded_tags", tag_val))
+                        for tag_val in (son_next or [""]):
+                            form_pairs.append(("settings-sonarr-excluded_tags", tag_val))
+                        need_update = True
+                        changes.append("bazarr:archive_ext_include")
         except Exception:
             pass
 
@@ -1643,6 +1803,20 @@ def apply_onboarding_config(payload):
             cfg.set("bazarr", "opensubtitles_pass", os_pass)
         if subdl_k:
             cfg.set("bazarr", "subdl_api_key", subdl_k)
+        if "bazarr_translator_mode" in payload and payload["bazarr_translator_mode"] is not None:
+            cfg.set("bazarr", "translator_mode", _normalize_bazarr_translator_mode(payload["bazarr_translator_mode"]))
+        if "bazarr_translator_source_lang" in payload and payload["bazarr_translator_source_lang"] is not None:
+            cfg.set("bazarr", "translator_source_lang", _normalize_iso_lang2(payload["bazarr_translator_source_lang"], default="en"))
+        if payload.get("bazarr_gemini_api_key"):
+            cfg.set("bazarr", "gemini_api_key", str(payload["bazarr_gemini_api_key"]).strip())
+        if payload.get("bazarr_gemini_model"):
+            cfg.set("bazarr", "gemini_model", _normalize_gemini_model(payload["bazarr_gemini_model"]))
+        if "bazarr_openai_base_url" in payload and payload["bazarr_openai_base_url"] is not None:
+            cfg.set("bazarr", "openai_base_url", str(payload["bazarr_openai_base_url"]).strip())
+        if "bazarr_openai_model" in payload and payload["bazarr_openai_model"] is not None:
+            cfg.set("bazarr", "openai_model", str(payload["bazarr_openai_model"]).strip())
+        if payload.get("bazarr_openai_api_key"):
+            cfg.set("bazarr", "openai_api_key", str(payload["bazarr_openai_api_key"]).strip())
 
     with open(CONFIG_FILE, "w", encoding="utf-8") as f:
         cfg.write(f)

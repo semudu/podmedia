@@ -236,7 +236,7 @@ def list_container_states_and_images(prefix="media_center_"):
     return info
 
 
-def inspect_format(cname, fmt, timeout=5):
+def inspect_format(cname, fmt, timeout=12):
     try:
         res = subprocess.run(
             [cli(), "inspect", "--format", fmt, cname],
@@ -249,7 +249,7 @@ def inspect_format(cname, fmt, timeout=5):
     return ""
 
 
-def is_container_path_healthy(cname, container_path, timeout=4):
+def is_container_path_healthy(cname, container_path, timeout=8):
     """Returns True if container_path inside a running container is readable (catches stale WSL/DrvFs mounts)."""
     if not cname or not container_path:
         return False

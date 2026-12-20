@@ -15,7 +15,8 @@ PRESET_PROFILE_NAMES = {
 
 CF_MALWARE_NAME = "No Executables & Malware"
 CF_CAM_NAME = "No CAM / Screener / Hardcoded Subs"
-CF_FOREIGN_DUB_NAME = "No Foreign Dubs (Keep Original / EN / TR)"
+CF_FOREIGN_DUB_NAME = "No Foreign Dubs (Keep Original Only)"
+CF_NOT_ORIGINAL_NAME = "Not Original Language"
 CF_HEVC_NAME = "x265 / HEVC"
 
 # Qualities permitted by 1080p presets (compact & balanced_1080p) and by 4K UHD fallback preset.
@@ -143,6 +144,24 @@ def _desired_custom_formats(_kind):
             ],
         },
         {
+            "key": "not_original",
+            "match_tokens": ("not original language",),
+            "name": CF_NOT_ORIGINAL_NAME,
+            "includeCustomFormatWhenRenaming": False,
+            "specifications": [
+                {
+                    "name": "Missing Original Audio Language",
+                    "implementation": "LanguageSpecification",
+                    "negate": True,
+                    "required": True,
+                    "fields": [
+                        {"name": "value", "value": -2},
+                        {"name": "exceptLanguage", "value": False},
+                    ],
+                }
+            ],
+        },
+        {
             "key": "foreign_dub",
             "match_tokens": ("foreign dub",),
             "name": CF_FOREIGN_DUB_NAME,
@@ -157,23 +176,24 @@ def _desired_custom_formats(_kind):
                         {
                             "name": "value",
                             "value": (
-                                r"(?i)\b(LOSTFILM|NEWSTUDIO|BAIBAKO|KUBIK|ALEXFILM|"
-                                r"HDREZKA|JASKIER|COLDFILL|COLDFILM|TRUEFRENCH|VFF|"
-                                r"VFQ|SUBFRENCH|ITALIAN[\._\s-]DUB|GERMAN[\._\s-]DUB|"
-                                r"SPANISH[\._\s-]DUB|RUS[\._\s-]DUB|RUSSIAN[\._\s-]DUB)\b"
+                                r"(?i)\b(DUBBED|FANDUB|DUBBING|LOSTFILM|NEWSTUDIO|BAIBAKO|KUBIK|ALEXFILM|"
+                                r"HDREZKA|JASKIER|COLDFILL|COLDFILM|TRUEFRENCH|VFF|VFQ|SUBFRENCH|"
+                                r"ITALIAN[\._\s-]DUB|GERMAN[\._\s-]DUB|SPANISH[\._\s-]DUB|"
+                                r"RUS[\._\s-]DUB|RUSSIAN[\._\s-]DUB|FRENCH[\._\s-]DUB|"
+                                r"TURKISH[\._\s-]DUB|TR[\._\s-]DUB|ENG[\._\s-]DUB|ENGLISH[\._\s-]DUB)\b"
                             ),
                         }
                     ],
                 },
                 {
-                    "name": "Allow Multi / Dual-Audio / English Releases",
+                    "name": "Allow Multi / Dual-Audio Releases",
                     "implementation": "ReleaseTitleSpecification",
                     "negate": True,
                     "required": True,
                     "fields": [
                         {
                             "name": "value",
-                            "value": r"(?i)\b(MULTI|DUAL[\._\s-]?AUDIO|ENG|ENGLISH)\b",
+                            "value": r"(?i)\b(MULTI|DUAL[\._\s-]?AUDIO)\b",
                         }
                     ],
                 },
@@ -221,7 +241,7 @@ def _spec_signature(specs):
         if not isinstance(s, dict):
             continue
         fvals = tuple(
-            (str(f.get("name") or ""), str(f.get("value") or ""))
+            (str(f.get("name") or ""), "" if f.get("value") is None else str(f.get("value")))
             for f in (s.get("fields") or [])
             if isinstance(f, dict)
         )
@@ -343,8 +363,10 @@ def _desired_scores_for_preset(preset_key, cf_ids):
         scores[cf_ids["malware"]] = -10000
     if cf_ids.get("cam"):
         scores[cf_ids["cam"]] = -10000
+    if cf_ids.get("not_original"):
+        scores[cf_ids["not_original"]] = -10000
     if cf_ids.get("foreign_dub"):
-        scores[cf_ids["foreign_dub"]] = -500
+        scores[cf_ids["foreign_dub"]] = -10000
     if cf_ids.get("hevc"):
         scores[cf_ids["hevc"]] = hevc_score
     return scores
@@ -395,6 +417,7 @@ def _build_profile_from_schema(schema, preset_key, cf_ids, kind, original_lang=N
     cf_name_lookup = {
         cf_ids.get("malware"): CF_MALWARE_NAME,
         cf_ids.get("cam"): CF_CAM_NAME,
+        cf_ids.get("not_original"): CF_NOT_ORIGINAL_NAME,
         cf_ids.get("foreign_dub"): CF_FOREIGN_DUB_NAME,
         cf_ids.get("hevc"): CF_HEVC_NAME,
     }
@@ -413,7 +436,7 @@ def _build_profile_from_schema(schema, preset_key, cf_ids, kind, original_lang=N
         "upgradeAllowed": True,
         "cutoff": cutoff_id,
         "items": items,
-        "minFormatScore": -1000,
+        "minFormatScore": 0,
         "cutoffFormatScore": 150 if preset == "compact" else 0,
         "minUpgradeFormatScore": 1,
         "formatItems": schema_fmts,
@@ -562,25 +585,38 @@ def sync_arr_profiles(kind, port, api_key, preset=None, apply_to_existing=False,
                 existing_profiles.append(created)
                 changes.append(f"profile:{pkey}")
 
-    # Soften legacy -10000 foreign dub hard-blocks on existing non-PodMedia profiles
-    foreign_cf_id = cf_ids.get("foreign_dub")
+    # Enforce hard -10000 dub/non-original language blocks even on legacy non-PodMedia profiles
+    hard_block_cfs = {}
+    if cf_ids.get("foreign_dub"):
+        hard_block_cfs[cf_ids["foreign_dub"]] = CF_FOREIGN_DUB_NAME
+    if cf_ids.get("not_original"):
+        hard_block_cfs[cf_ids["not_original"]] = CF_NOT_ORIGINAL_NAME
     managed_names_lower = {v.lower() for v in PRESET_PROFILE_NAMES.values()}
-    if foreign_cf_id:
+    if hard_block_cfs:
         for prof in existing_profiles:
             pname = str(prof.get("name") or "").strip().lower()
             if pname in managed_names_lower or not prof.get("id"):
                 continue
-            fmt_items = prof.get("formatItems") or []
+            fmt_items = list(prof.get("formatItems") or [])
             changed_legacy = False
+            seen_ids = set()
             for fi in fmt_items:
-                if fi.get("format") == foreign_cf_id and int(fi.get("score") or 0) <= -1000:
-                    fi["score"] = -500
+                fid = fi.get("format")
+                seen_ids.add(fid)
+                if fid in hard_block_cfs and int(fi.get("score") or 0) != -10000:
+                    fi["score"] = -10000
                     changed_legacy = True
+            for fid, fname in hard_block_cfs.items():
+                if fid not in seen_ids:
+                    fmt_items.append({"format": fid, "name": fname, "score": -10000})
+                    changed_legacy = True
+            if int(prof.get("minFormatScore") or 0) < 0:
+                prof["minFormatScore"] = 0
+                changed_legacy = True
             if changed_legacy:
-                if int(prof.get("minFormatScore") or 0) > -1000:
-                    prof["minFormatScore"] = -1000
+                prof["formatItems"] = fmt_items
                 call(port, api_key, f"/api/v3/qualityprofile/{prof['id']}", method="PUT", payload=prof)
-                changes.append(f"profile:softened:{prof['id']}")
+                changes.append(f"profile:enforced_orig_lang:{prof['id']}")
 
     changes.extend(sync_quality_definitions(kind, port, api_key, api_fn=call))
 

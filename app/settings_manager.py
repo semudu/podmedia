@@ -532,6 +532,10 @@ def get_settings():
         cfg.get("automation", "stalled_torrent_hours", fallback="3")
     )
 
+    import bootstrapper as _bs
+    gemini_model = _bs._normalize_gemini_model(
+        cfg.get("bazarr", "gemini_model", fallback=_bs.DEFAULT_GEMINI_MODEL)
+    )
     return {
         "server_port": cfg.getint("server", "port", fallback=3000),
         "watchlist_sync_minutes": cfg.getint("automation", "watchlist_sync_minutes", fallback=5),
@@ -563,6 +567,17 @@ def get_settings():
         "bazarr_opensubtitles_user": cfg.get("bazarr", "opensubtitles_user", fallback="").strip(),
         "bazarr_opensubtitles_pass_set": bool(cfg.get("bazarr", "opensubtitles_pass", fallback="").strip()),
         "bazarr_subdl_key_set": bool(cfg.get("bazarr", "subdl_api_key", fallback="").strip()),
+        "bazarr_translator_mode": (lambda m: m if m in ("off", "google_translate", "gemini", "openai_compatible") else "off")(
+            cfg.get("bazarr", "translator_mode", fallback="off").strip().lower()
+        ),
+        "bazarr_translator_source_lang": (
+            cfg.get("bazarr", "translator_source_lang", fallback="en").strip().lower()[:2] or "en"
+        ) if len(cfg.get("bazarr", "translator_source_lang", fallback="en").strip()) == 2 and cfg.get("bazarr", "translator_source_lang", fallback="en").strip().isalpha() else "en",
+        "bazarr_gemini_key_set": bool(cfg.get("bazarr", "gemini_api_key", fallback="").strip()),
+        "bazarr_gemini_model": gemini_model,
+        "bazarr_openai_base_url": cfg.get("bazarr", "openai_base_url", fallback="").strip(),
+        "bazarr_openai_model": cfg.get("bazarr", "openai_model", fallback="").strip(),
+        "bazarr_openai_key_set": bool(cfg.get("bazarr", "openai_api_key", fallback="").strip()),
         "music_start_slskd": cfg.getboolean("automation", "music_start_slskd", fallback=True),
         "delete_disliked_music": cfg.getboolean("automation", "delete_disliked_music", fallback=True),
         "sync_music_ratings": cfg.getboolean("automation", "sync_music_ratings", fallback=True),
@@ -724,11 +739,30 @@ def save_settings(payload):
         if jf_pass:
             cfg.set("jellyfin", "password", jf_pass)
 
+    import bootstrapper
+
     bazarr_changed = False
     b_os_user = str(payload.get("bazarr_opensubtitles_user", "") or "").strip() if "bazarr_opensubtitles_user" in payload else None
     b_os_pass = str(payload.get("bazarr_opensubtitles_pass", "") or "").strip() if "bazarr_opensubtitles_pass" in payload else ""
     b_subdl_key = str(payload.get("bazarr_subdl_key", "") or "").strip() if "bazarr_subdl_key" in payload else ""
-    if b_os_user is not None or b_os_pass or b_subdl_key:
+    b_trans_mode = (
+        bootstrapper._normalize_bazarr_translator_mode(payload.get("bazarr_translator_mode"))
+        if "bazarr_translator_mode" in payload else None
+    )
+    b_trans_src = (
+        bootstrapper._normalize_iso_lang2(payload.get("bazarr_translator_source_lang"), default="en")
+        if "bazarr_translator_source_lang" in payload else None
+    )
+    b_gem_key = str(payload.get("bazarr_gemini_api_key", "") or "").strip() if "bazarr_gemini_api_key" in payload else ""
+    b_gem_model = (
+        bootstrapper._normalize_gemini_model(payload.get("bazarr_gemini_model"))
+        if "bazarr_gemini_model" in payload else None
+    )
+    b_oai_url = str(payload.get("bazarr_openai_base_url", "") or "").strip() if "bazarr_openai_base_url" in payload else None
+    b_oai_model = str(payload.get("bazarr_openai_model", "") or "").strip() if "bazarr_openai_model" in payload else None
+    b_oai_key = str(payload.get("bazarr_openai_api_key", "") or "").strip() if "bazarr_openai_api_key" in payload else ""
+
+    if any(x is not None for x in (b_os_user, b_trans_mode, b_trans_src, b_gem_model, b_oai_url, b_oai_model)) or b_os_pass or b_subdl_key or b_gem_key or b_oai_key:
         if not cfg.has_section("bazarr"):
             cfg.add_section("bazarr")
         if b_os_user is not None:
@@ -740,6 +774,32 @@ def save_settings(payload):
             bazarr_changed = True
         if b_subdl_key:
             cfg.set("bazarr", "subdl_api_key", b_subdl_key)
+            bazarr_changed = True
+        if b_trans_mode is not None:
+            if b_trans_mode != cfg.get("bazarr", "translator_mode", fallback="off"):
+                bazarr_changed = True
+            cfg.set("bazarr", "translator_mode", b_trans_mode)
+        if b_trans_src is not None:
+            if b_trans_src != cfg.get("bazarr", "translator_source_lang", fallback="en"):
+                bazarr_changed = True
+            cfg.set("bazarr", "translator_source_lang", b_trans_src)
+        if b_gem_key:
+            cfg.set("bazarr", "gemini_api_key", b_gem_key)
+            bazarr_changed = True
+        if b_gem_model is not None:
+            if b_gem_model != cfg.get("bazarr", "gemini_model", fallback=bootstrapper.DEFAULT_GEMINI_MODEL):
+                bazarr_changed = True
+            cfg.set("bazarr", "gemini_model", b_gem_model)
+        if b_oai_url is not None:
+            if b_oai_url != cfg.get("bazarr", "openai_base_url", fallback=""):
+                bazarr_changed = True
+            cfg.set("bazarr", "openai_base_url", b_oai_url)
+        if b_oai_model is not None:
+            if b_oai_model != cfg.get("bazarr", "openai_model", fallback=""):
+                bazarr_changed = True
+            cfg.set("bazarr", "openai_model", b_oai_model)
+        if b_oai_key:
+            cfg.set("bazarr", "openai_api_key", b_oai_key)
             bazarr_changed = True
 
     with open(CONFIG_PROPERTIES_PATH, "w", encoding="utf-8") as f:
@@ -917,6 +977,9 @@ def reset_to_defaults():
         "music_discovery_schedule": "weekly",
         "music_discovery_size": 20,
         "bazarr_archive_schedule": "weekly",
+        "bazarr_translator_mode": "off",
+        "bazarr_translator_source_lang": "en",
+        "bazarr_gemini_model": "gemini-flash-lite-latest",
         "slskd_listen_port": 50300,
         "slskd_share_music": True,
         "dl_limit_mbps": 0,

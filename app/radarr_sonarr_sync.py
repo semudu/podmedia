@@ -137,7 +137,7 @@ def _get_api_key(xml_path):
 
 def _api_request(base_url, api_key, endpoint, method="GET", payload=None, timeout=4):
     url = f"{base_url.rstrip('/')}/{endpoint.lstrip('/')}"
-    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    data = json.dumps(payload).encode("utf-8") if payload is not None else (b"" if method in ("POST", "PUT", "PATCH") else None)
     headers = {"X-Api-Key": api_key}
     if data is not None:
         headers["Content-Type"] = "application/json"
@@ -928,6 +928,15 @@ def _map_sonarr_path_to_host(container_path, external_series_path, local_series_
     return None, False
 
 
+def _is_container_stub(cname):
+    """Returns True when the named container currently mounts media_external_stub."""
+    try:
+        import podman_manager
+        return podman_manager.get_container_mount_mode(cname) == "stub"
+    except Exception:
+        return False
+
+
 def sync_radarr(external_movies_path=None, local_movies_path=None):
     """
     Synchronizes Radarr movie paths between local (/movies) and external (/movies_external) storage,
@@ -973,6 +982,7 @@ def sync_radarr(external_movies_path=None, local_movies_path=None):
                     pass
 
             movies = _api_request(base_url, api_key, "/api/v3/movie", timeout=6) or []
+            radarr_in_stub = _is_container_stub("media_center_radarr")
             for m in movies:
                 m_path = m.get("path", "")
                 folder = m_path.rstrip("/").split("/")[-1] if m_path else ""
@@ -1002,7 +1012,7 @@ def sync_radarr(external_movies_path=None, local_movies_path=None):
                 had_media_file = bool(m.get("hasFile") or m.get("movieFileId", 0) != 0 or (m.get("movieFile") or {}).get("id"))
                 # Detect deletion when folder is gone OR when a downloaded movie's video file was deleted in Plex
                 file_deleted_on_disk = False
-                if is_drive_mounted and host_path:
+                if is_drive_mounted and host_path and not (radarr_in_stub and cur_path.startswith("/movies_external/")):
                     if not os.path.exists(host_path) and (had_media_file or str(m.get("tmdbId")) in load_media_sync_state()["known_movies"] and load_media_sync_state()["known_movies"][str(m.get("tmdbId"))].get("had_file")):
                         file_deleted_on_disk = True
                     elif had_media_file and not _has_video_files(host_path):
@@ -1201,6 +1211,7 @@ def sync_sonarr(external_series_path=None, local_series_path=None):
                     pass
 
             series_list = _api_request(base_url, api_key, "/api/v3/series", timeout=6) or []
+            sonarr_in_stub = _is_container_stub("media_center_sonarr")
             for s in series_list:
                 s_path = s.get("path", "")
                 folder = s_path.rstrip("/").split("/")[-1] if s_path else ""
@@ -1229,8 +1240,11 @@ def sync_sonarr(external_series_path=None, local_series_path=None):
 
                 stats = s.get("statistics") or {}
                 ep_file_count = int(stats.get("episodeFileCount") or 0)
+                skip_stub_ext_delete = sonarr_in_stub and (
+                    cur_path.startswith("/series_external/") or cur_path.startswith("/tv_external/")
+                )
 
-                if is_drive_mounted and host_path:
+                if is_drive_mounted and host_path and not skip_stub_ext_delete:
                     whole_series_deleted = (
                         (not os.path.exists(host_path) and ep_file_count > 0)
                         or (ep_file_count > 0 and not _has_video_files(host_path))

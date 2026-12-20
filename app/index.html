@@ -708,7 +708,48 @@
                                 <option value="weekly" data-i18n="optArchWeekly">Haftalık (Varsayılan • Önerilen)</option>
                             </select>
                         </div>
-                        <div class="eco-sub" style="grid-column: 1 / -1;" data-i18n="bazarrFreeProvidersNote">Dahili ücretsiz/şifresiz altyazı kaynakları, ffsubsync ses senkronizasyonu ve Subzero temizliği Bazarr açılırken otomatik etkinleştirilir.</div>
+                        <div class="field" id="set-field-bazarr-translator-mode">
+                            <label for="set-bazarr-translator-mode" data-i18n="lblBazarrTranslatorMode">Eksik Altyazıda Otomatik Çeviri</label>
+                            <select id="set-bazarr-translator-mode" onchange="PodMediaV1.syncDependentSettingsVisibility()">
+                                <option value="off" data-i18n="optTransOff">Kapalı (Sadece gerçek altyazı bekle)</option>
+                                <option value="google_translate" data-i18n="optTransGoogle">Google Translate (Ücretsiz • Anahtarsız)</option>
+                                <option value="gemini" data-i18n="optTransGemini">Google Gemini (Önerilen • En İyi Film/Dizi Kalitesi)</option>
+                                <option value="openai_compatible" data-i18n="optTransOpenAI">OpenAI Uyumlu (OpenRouter / DeepSeek / Ollama)</option>
+                            </select>
+                        </div>
+                        <div class="field" id="set-field-bazarr-translator-source" style="display: none;">
+                            <label for="set-bazarr-translator-source" data-i18n="lblBazarrTranslatorSource">Çeviri Kaynak Dili (Fallback)</label>
+                            <select id="set-bazarr-translator-source">
+                                <option value="en" data-i18n="optTransSrcEn">İngilizce (en)</option>
+                                <option value="fr" data-i18n="optTransSrcFr">Fransızca (fr)</option>
+                                <option value="de" data-i18n="optTransSrcDe">Almanca (de)</option>
+                                <option value="es" data-i18n="optTransSrcEs">İspanyolca (es)</option>
+                                <option value="it" data-i18n="optTransSrcIt">İtalyanca (it)</option>
+                                <option value="ja" data-i18n="optTransSrcJa">Japonca (ja)</option>
+                                <option value="ko" data-i18n="optTransSrcKo">Korece (ko)</option>
+                            </select>
+                        </div>
+                        <div class="field" id="set-field-bazarr-gemini-key" style="display: none;">
+                            <label for="set-bazarr-gemini-key" data-i18n="lblBazarrGeminiKey">Google Gemini API Anahtarı (AI Studio)</label>
+                            <input type="password" id="set-bazarr-gemini-key" autocomplete="off" placeholder="AIza...">
+                        </div>
+                        <div class="field" id="set-field-bazarr-gemini-model" style="display: none;">
+                            <label for="set-bazarr-gemini-model" data-i18n="lblBazarrGeminiModel">Gemini Modeli</label>
+                            <input type="text" id="set-bazarr-gemini-model" value="gemini-flash-lite-latest" placeholder="gemini-flash-lite-latest">
+                        </div>
+                        <div class="field" id="set-field-bazarr-openai-url" style="display: none; grid-column: 1 / -1;">
+                            <label for="set-bazarr-openai-url" data-i18n="lblBazarrOpenAIUrl">OpenAI Uyumlu API URL (Base URL)</label>
+                            <input type="text" id="set-bazarr-openai-url" placeholder="https://openrouter.ai/api/v1">
+                        </div>
+                        <div class="field" id="set-field-bazarr-openai-model" style="display: none;">
+                            <label for="set-bazarr-openai-model" data-i18n="lblBazarrOpenAIModel">Model Adı</label>
+                            <input type="text" id="set-bazarr-openai-model" placeholder="deepseek/deepseek-chat">
+                        </div>
+                        <div class="field" id="set-field-bazarr-openai-key" style="display: none;">
+                            <label for="set-bazarr-openai-key" data-i18n="lblBazarrOpenAIKey">OpenAI Uyumlu API Anahtarı (Opsiyonel)</label>
+                            <input type="password" id="set-bazarr-openai-key" autocomplete="off" placeholder="sk-...">
+                        </div>
+                        <div class="eco-sub" style="grid-column: 1 / -1;" data-i18n="bazarrFreeProvidersNote">Dahili ücretsiz/şifresiz altyazı kaynakları, ffsubsync ses senkronizasyonu ve Subzero temizliği Bazarr açılırken otomatik etkinleştirilir. Çeviri açıldığında gerçek Türkçe altyazı çıkınca otomatik üzerine yükseltilir.</div>
                     </div>
                 </div>
 
@@ -1194,6 +1235,28 @@
                 optArchDaily: 'Günlük (Disk uyandır → Tara → Uyut)',
                 optArch3Days: '3 Günde Bir',
                 optArchWeekly: 'Haftalık (Varsayılan • Önerilen)',
+                lblBazarrTranslatorMode: 'Eksik Altyazıda Otomatik Çeviri',
+                optTransOff: 'Kapalı (Sadece gerçek altyazı bekle)',
+                optTransGoogle: 'Google Translate (Ücretsiz • Anahtarsız)',
+                optTransGemini: 'Google Gemini (Önerilen • En İyi Film/Dizi Kalitesi)',
+                optTransOpenAI: 'OpenAI Uyumlu (OpenRouter / DeepSeek / Ollama)',
+                lblBazarrTranslatorSource: 'Çeviri Kaynak Dili (Fallback)',
+                optTransSrcEn: 'İngilizce (en)',
+                optTransSrcFr: 'Fransızca (fr)',
+                optTransSrcDe: 'Almanca (de)',
+                optTransSrcEs: 'İspanyolca (es)',
+                optTransSrcIt: 'İtalyanca (it)',
+                optTransSrcJa: 'Japonca (ja)',
+                optTransSrcKo: 'Korece (ko)',
+                lblBazarrGeminiKey: 'Google Gemini API Anahtarı (AI Studio)',
+                lblBazarrGeminiModel: 'Gemini Modeli',
+                lblBazarrOpenAIUrl: 'OpenAI Uyumlu API URL (Base URL)',
+                lblBazarrOpenAIModel: 'Model Adı',
+                lblBazarrOpenAIKey: 'OpenAI Uyumlu API Anahtarı (Opsiyonel)',
+                wizBazarrTranslatorLbl: 'Otomatik Çeviri Fallback (Opsiyonel)',
+                wizTransOptOff: 'Kapalı',
+                wizTransOptGoogle: 'Google Translate (Ücretsiz)',
+                wizTransOptGemini: 'Google Gemini (API Key ile)',
                 runBazarrArchiveScanBtn: '🔍 Arşiv Altyazılarını Şimdi Tara',
                 maintPanelTitle: 'Bakım & Temizlik',
                 maintPanelSub: 'Arşiv temizliği, altyazı bakımı, watchlist dışlama ve müzik görevleri',
@@ -1213,7 +1276,7 @@
                 maintMusicDiscBtn: '✨ Önerileri İndir',
                 logsBtn: 'Loglar ↗',
                 actionDone: 'Tamamlandı',
-                bazarrFreeProvidersNote: 'Dahili ücretsiz/şifresiz altyazı kaynakları, ffsubsync ses senkronizasyonu ve Subzero temizliği Bazarr açılırken otomatik etkinleştirilir.',
+                bazarrFreeProvidersNote: 'Dahili ücretsiz/şifresiz altyazı kaynakları, ffsubsync ses senkronizasyonu ve Subzero temizliği Bazarr açılırken otomatik etkinleştirilir. Çeviri açıldığında gerçek Türkçe altyazı çıkınca otomatik üzerine yükseltilir.',
                 lblJellyfinUser: 'Jellyfin Yönetici Kullanıcı Adı',
                 lblJellyfinPass: 'Jellyfin Yönetici Şifresi (İlk Kurulum)',
                 lblMediaServer: 'Medya Sunucusu',
@@ -1482,6 +1545,28 @@
                 optArchDaily: 'Daily (Wake → Scan → Sleep)',
                 optArch3Days: 'Every 3 Days',
                 optArchWeekly: 'Weekly (Default • Recommended)',
+                lblBazarrTranslatorMode: 'Auto-Translate When Subtitle Missing',
+                optTransOff: 'Off (Wait for human subtitles only)',
+                optTransGoogle: 'Google Translate (Free • No API key)',
+                optTransGemini: 'Google Gemini (Recommended • Best Context & Idioms)',
+                optTransOpenAI: 'OpenAI-Compatible (OpenRouter / DeepSeek / Ollama)',
+                lblBazarrTranslatorSource: 'Source Language for Translation (Fallback)',
+                optTransSrcEn: 'English (en)',
+                optTransSrcFr: 'French (fr)',
+                optTransSrcDe: 'German (de)',
+                optTransSrcEs: 'Spanish (es)',
+                optTransSrcIt: 'Italian (it)',
+                optTransSrcJa: 'Japanese (ja)',
+                optTransSrcKo: 'Korean (ko)',
+                lblBazarrGeminiKey: 'Google Gemini API Key (AI Studio)',
+                lblBazarrGeminiModel: 'Gemini Model',
+                lblBazarrOpenAIUrl: 'OpenAI-Compatible API URL (Base URL)',
+                lblBazarrOpenAIModel: 'Model Name',
+                lblBazarrOpenAIKey: 'OpenAI-Compatible API Key (Optional)',
+                wizBazarrTranslatorLbl: 'Auto-Translate Fallback (Optional)',
+                wizTransOptOff: 'Off',
+                wizTransOptGoogle: 'Google Translate (Free)',
+                wizTransOptGemini: 'Google Gemini (API Key)',
                 runBazarrArchiveScanBtn: '🔍 Scan Archive Subtitles Now',
                 maintPanelTitle: 'Maintenance & Cleanup',
                 maintPanelSub: 'Watched media cleanup, subtitle maintenance, watchlist exclusions & music tasks',
@@ -2156,9 +2241,20 @@
             return t('processing');
         }
 
+        const MAINTENANCE_ACTIONS = new Set([
+            'bazarr-archive-scan',
+            'watched-cleanup',
+            'watchlist-sync',
+            'music-cleanup',
+            'music-discovery'
+        ]);
+
         function triggerAction(action, target) {
+            const isMaint = MAINTENANCE_ACTIONS.has(action);
             if (isSystemBusy) return;
-            isSystemBusy = true;
+            if (!isMaint) {
+                isSystemBusy = true;
+            }
             activeActionStream = true;
             let finishedOnce = false;
             if (actionHideTimer) { clearTimeout(actionHideTimer); actionHideTimer = null; }
@@ -2174,12 +2270,14 @@
             const floatFill = document.getElementById('action-float-fill');
 
             const actLabel = getActionLabel(action, target);
-            const targetCard = (action === 'toggle-group' || action === 'start-group' || action === 'stop-group')
-                ? document.getElementById(`mode-card-${target}`)
-                : null;
-            document.querySelectorAll('.hub-card.is-pending').forEach(c => c.classList.remove('is-pending'));
-            if (targetCard) targetCard.classList.add('is-pending');
-            document.querySelectorAll('.hub-card input[type="checkbox"], .service-row input[type="checkbox"]').forEach(i => i.disabled = true);
+            if (!isMaint) {
+                const targetCard = (action === 'toggle-group' || action === 'start-group' || action === 'stop-group')
+                    ? document.getElementById(`mode-card-${target}`)
+                    : null;
+                document.querySelectorAll('.hub-card.is-pending').forEach(c => c.classList.remove('is-pending'));
+                if (targetCard) targetCard.classList.add('is-pending');
+                document.querySelectorAll('.hub-card input[type="checkbox"], .service-row input[type="checkbox"]').forEach(i => i.disabled = true);
+            }
 
             title.innerText = `⚙️ ${actLabel}`;
             terminal.innerText = 'Connecting...\n';
@@ -2225,9 +2323,11 @@
                 finishedOnce = true;
                 activeActionStream = false;
                 finishActiveAction = null;
-                isSystemBusy = false;
-                document.querySelectorAll('.hub-card.is-pending').forEach(c => c.classList.remove('is-pending'));
-                document.querySelectorAll('.hub-card input[type="checkbox"], .service-row input[type="checkbox"]').forEach(i => i.disabled = false);
+                if (!isMaint) {
+                    isSystemBusy = false;
+                    document.querySelectorAll('.hub-card.is-pending').forEach(c => c.classList.remove('is-pending'));
+                    document.querySelectorAll('.hub-card input[type="checkbox"], .service-row input[type="checkbox"]').forEach(i => i.disabled = false);
+                }
                 if (floatIco) floatIco.style.display = 'none';
                 if (floatDoneIco) floatDoneIco.style.display = 'inline-flex';
                 if (floatBox) floatBox.classList.add('done');
@@ -2973,6 +3073,18 @@
                             <div class="field"><label for="wiz-bz-subdl-key" data-i18n="lblBazarrSubdlKey">SubDL API Anahtarı (Opsiyonel)</label><input type="password" id="wiz-bz-subdl-key" autocomplete="off" placeholder="Optional API key"></div>
                             <div class="field"><label for="wiz-bz-os-user" data-i18n="lblBazarrOsUser">OpenSubtitles.com Kullanıcı (Opsiyonel)</label><input type="text" id="wiz-bz-os-user" autocomplete="off" placeholder="Optional username"></div>
                             <div class="field"><label for="wiz-bz-os-pass" data-i18n="lblBazarrOsPass">OpenSubtitles.com Şifre (Opsiyonel)</label><input type="password" id="wiz-bz-os-pass" autocomplete="off" placeholder="Optional password"></div>
+                            <div class="field">
+                                <label for="wiz-bz-translator" data-i18n="wizBazarrTranslatorLbl">Otomatik Çeviri Fallback (Opsiyonel)</label>
+                                <select id="wiz-bz-translator" onchange="PodMediaV1.syncWizardDependencies()">
+                                    <option value="off" data-i18n="wizTransOptOff">Kapalı</option>
+                                    <option value="google_translate" data-i18n="wizTransOptGoogle">Google Translate (Ücretsiz)</option>
+                                    <option value="gemini" data-i18n="wizTransOptGemini">Google Gemini (API Key ile)</option>
+                                </select>
+                            </div>
+                            <div class="field" id="wiz-bz-gemini-key-wrap" style="display:none;">
+                                <label for="wiz-bz-gemini-key" data-i18n="lblBazarrGeminiKey">Google Gemini API Anahtarı (AI Studio)</label>
+                                <input type="password" id="wiz-bz-gemini-key" autocomplete="off" placeholder="AIza...">
+                            </div>
                         </div>
                     </div>
                     <div class="mod-item sub-mod" id="wiz-row-vpn">
@@ -3063,6 +3175,6 @@
         </div>
     </div>
 
-    <script src="/web/v1_extensions.js?v=1.3.1"></script>
+    <script src="/web/v1_extensions.js?v=1.3.4"></script>
 </body>
 </html>

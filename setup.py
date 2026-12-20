@@ -284,6 +284,10 @@ def _build_cli_parser():
     parser.add_argument("--plex-claim", default="", help="Optional Plex claim-xxxx token for automated initial claim")
     parser.add_argument("--modules", default="none", help="Comma-separated optional modules: downloads,bazarr,vpn,jellyseerr,music or 'none'")
     parser.add_argument("--subtitles", default="tr,en", help="Comma-separated ISO subtitle language codes for Bazarr (default: tr,en)")
+    parser.add_argument("--bazarr-translator", choices=["off", "google_translate", "gemini", "openai_compatible"], default="off", help="Optional automatic fallback subtitle translator in Bazarr")
+    parser.add_argument("--bazarr-source-lang", default="en", help="Source subtitle ISO language code for fallback translation (default: en)")
+    parser.add_argument("--bazarr-gemini-key", default="", help="Optional Google AI Studio Gemini API key for Bazarr fallback translation")
+    parser.add_argument("--bazarr-gemini-model", default="gemini-flash-lite-latest", help="Gemini model for Bazarr fallback translation (default: gemini-flash-lite-latest)")
     parser.add_argument("--tz", default="UTC", help="IANA timezone string, e.g. Europe/Istanbul")
     parser.add_argument("--media-dir", default="./media", help="Local media directory path")
     parser.add_argument("--downloads-dir", default="./downloads", help="Staging downloads directory path")
@@ -331,6 +335,10 @@ def run_setup(args=None):
             "enable_vpn": "vpn" in mods,
             "enable_jellyseerr": "jellyseerr" in mods and args.server == "jellyfin",
             "subtitle_languages": args.subtitles,
+            "bazarr_translator_mode": args.bazarr_translator,
+            "bazarr_translator_source_lang": args.bazarr_source_lang,
+            "bazarr_gemini_api_key": args.bazarr_gemini_key,
+            "bazarr_gemini_model": args.bazarr_gemini_model,
             "timezone": args.tz,
             "media_dir": args.media_dir,
             "downloads_dir": args.downloads_dir,

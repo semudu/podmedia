@@ -447,7 +447,14 @@
         setDisplay('set-group-downloads-box', dlOn);
         setDisplay('set-field-movie-keep-rating', dlOn && mvAct !== 'keep', 'flex');
         setDisplay('set-field-tv-prefetch-buffer', dlOn && tvStrat === 'pilot_progressive', 'flex');
+        const bazTransMode = el('set-bazarr-translator-mode')?.value || 'off';
         setDisplay('set-bazarr-prefs-box', dlOn && bazOn);
+        setDisplay('set-field-bazarr-translator-source', dlOn && bazOn && bazTransMode !== 'off', 'flex');
+        setDisplay('set-field-bazarr-gemini-key', dlOn && bazOn && bazTransMode === 'gemini', 'flex');
+        setDisplay('set-field-bazarr-gemini-model', dlOn && bazOn && bazTransMode === 'gemini', 'flex');
+        setDisplay('set-field-bazarr-openai-url', dlOn && bazOn && bazTransMode === 'openai_compatible', 'flex');
+        setDisplay('set-field-bazarr-openai-model', dlOn && bazOn && bazTransMode === 'openai_compatible', 'flex');
+        setDisplay('set-field-bazarr-openai-key', dlOn && bazOn && bazTransMode === 'openai_compatible', 'flex');
         setDisplay('set-group-music-box', musOn);
         setDisplay('set-field-dl-limit', dlOn, 'flex');
         setDisplay('set-field-up-limit', dlOn, 'flex');
@@ -682,6 +689,23 @@
             el('apply-quality-existing-msg').style.color = '';
         }
         if (el('set-bazarr-archive-schedule')) el('set-bazarr-archive-schedule').value = s.bazarr_archive_schedule || 'weekly';
+        if (el('set-bazarr-translator-mode')) el('set-bazarr-translator-mode').value = s.bazarr_translator_mode || 'off';
+        if (el('set-bazarr-translator-source')) el('set-bazarr-translator-source').value = s.bazarr_translator_source_lang || 'en';
+        if (el('set-bazarr-gemini-key')) {
+            el('set-bazarr-gemini-key').value = '';
+            el('set-bazarr-gemini-key').placeholder = s.bazarr_gemini_key_set
+                ? (isTr() ? '✓ Kayıtlı (değiştirmek için yeni anahtar girin)' : '✓ Saved (enter new key to replace)')
+                : 'AIza... (virgülle çoklu anahtar destekli)';
+        }
+        if (el('set-bazarr-gemini-model')) el('set-bazarr-gemini-model').value = s.bazarr_gemini_model || 'gemini-flash-lite-latest';
+        if (el('set-bazarr-openai-url')) el('set-bazarr-openai-url').value = s.bazarr_openai_base_url || '';
+        if (el('set-bazarr-openai-model')) el('set-bazarr-openai-model').value = s.bazarr_openai_model || '';
+        if (el('set-bazarr-openai-key')) {
+            el('set-bazarr-openai-key').value = '';
+            el('set-bazarr-openai-key').placeholder = s.bazarr_openai_key_set
+                ? (isTr() ? '✓ Kayıtlı (değiştirmek için yeni anahtar girin)' : '✓ Saved (enter new key to replace)')
+                : 'sk-...';
+        }
         fetchBazarrArchiveStatus();
         if (el('set-bazarr-os-user')) el('set-bazarr-os-user').value = s.bazarr_opensubtitles_user || '';
         if (el('set-bazarr-os-pass')) {
@@ -723,6 +747,13 @@
             tv_quality_preset: (el('set-tv-quality-preset')?.value || 'balanced_1080p').trim(),
             stalled_torrent_hours: parseInt(el('set-stalled-torrent-hours')?.value ?? '3', 10),
             bazarr_archive_schedule: (el('set-bazarr-archive-schedule')?.value || 'weekly').trim(),
+            bazarr_translator_mode: (el('set-bazarr-translator-mode')?.value || 'off').trim(),
+            bazarr_translator_source_lang: (el('set-bazarr-translator-source')?.value || 'en').trim(),
+            bazarr_gemini_api_key: (el('set-bazarr-gemini-key')?.value || '').trim(),
+            bazarr_gemini_model: (el('set-bazarr-gemini-model')?.value || 'gemini-flash-lite-latest').trim(),
+            bazarr_openai_base_url: (el('set-bazarr-openai-url')?.value || '').trim(),
+            bazarr_openai_model: (el('set-bazarr-openai-model')?.value || '').trim(),
+            bazarr_openai_api_key: (el('set-bazarr-openai-key')?.value || '').trim(),
             bazarr_opensubtitles_user: (el('set-bazarr-os-user')?.value || '').trim(),
             bazarr_opensubtitles_pass: (el('set-bazarr-os-pass')?.value || '').trim(),
             bazarr_subdl_key: (el('set-bazarr-subdl-key')?.value || '').trim(),
@@ -807,6 +838,10 @@
 
         const bzEl = el('bazarr-archive-meta');
         const bz = d.bazarr_archive || {};
+        const bzScanBtn = el('btn-bazarr-archive-scan');
+        if (bzScanBtn) {
+            bzScanBtn.disabled = !!bz.running;
+        }
         if (bzEl) {
             if (bz.running) {
                 bzEl.innerText = tr ? 'Arşiv taraması sürüyor...' : 'Archive scan running...';
@@ -927,10 +962,12 @@
         const musOn = !!el('wiz-music')?.checked;
         const vpnType = el('wiz-vpn-type')?.value || 'wireguard';
 
+        const bazTransWiz = el('wiz-bz-translator')?.value || 'off';
         setDisplay('wiz-jellyfin-creds', isJellyfin, 'flex');
         setDisplay('wiz-plex-creds', !isJellyfin, 'flex');
         setDisplay('wiz-row-bazarr', dlOn, 'flex');
         setDisplay('wiz-bazarr-fields', bzOn, 'flex');
+        setDisplay('wiz-bz-gemini-key-wrap', bzOn && bazTransWiz === 'gemini', 'flex');
         setDisplay('wiz-row-vpn', dlOn, 'flex');
         setDisplay('wiz-vpn-fields', vpnOn, 'flex');
         setDisplay('wiz-wg-block', vpnOn && vpnType === 'wireguard', 'grid');
@@ -1013,6 +1050,8 @@
         setWizardMediaServer('jellyfin');
         if (el('wiz-downloads')) el('wiz-downloads').checked = false;
         if (el('wiz-bazarr')) el('wiz-bazarr').checked = false;
+        if (el('wiz-bz-translator')) el('wiz-bz-translator').value = 'off';
+        if (el('wiz-bz-gemini-key')) el('wiz-bz-gemini-key').value = '';
         if (el('wiz-vpn')) el('wiz-vpn').checked = false;
         if (el('wiz-jellyseerr')) el('wiz-jellyseerr').checked = false;
         if (el('wiz-music')) el('wiz-music').checked = false;
@@ -1088,6 +1127,8 @@
             bazarr_subdl_key: (el('wiz-bz-subdl-key')?.value || '').trim(),
             bazarr_opensubtitles_user: (el('wiz-bz-os-user')?.value || '').trim(),
             bazarr_opensubtitles_pass: (el('wiz-bz-os-pass')?.value || '').trim(),
+            bazarr_translator_mode: (el('wiz-bz-translator')?.value || 'off').trim(),
+            bazarr_gemini_api_key: (el('wiz-bz-gemini-key')?.value || '').trim(),
             vpn_provider: (el('wiz-vpn-provider')?.value || '').trim(),
             vpn_type: (el('wiz-vpn-type')?.value || '').trim(),
             vpn_countries: (el('wiz-vpn-countries')?.value || '').trim(),
