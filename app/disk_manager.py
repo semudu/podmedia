@@ -131,7 +131,7 @@ class DiskManager:
 
                         drives.append({
                             "letter": letter,
-                            "label": vol_buf.value or "İsimsiz Sürücü",
+                            "label": (vol_buf.value or "").strip(),
                             "serial": formatted_serial,
                             "fs": fs_buf.value,
                             "free_gb": free_gb,

@@ -270,7 +270,7 @@ def get_external_disk_info():
     info = {
         "connected": bool(active and active.get("connected")),
         "drive_letter": active.get("letter", "") if active else "",
-        "label": active.get("label", "Harici Disk") if active else "Harici Disk",
+        "label": (active.get("label", "") if active else ""),
         "serial": active.get("serial", "") if active else "",
         "path": active.get("media_path", "") if active else "",
         "free_gb": active.get("free_gb", 0.0) if active else 0.0,

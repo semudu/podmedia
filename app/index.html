@@ -162,7 +162,7 @@
                     <span class="storage-ico-wrap" aria-hidden="true">
                         <svg class="ui-ico" viewBox="0 0 24 24"><line x1="22" y1="12" x2="2" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" y1="16" x2="6.01" y2="16"/><line x1="10" y1="16" x2="10.01" y2="16"/></svg>
                     </span>
-                    <span id="disk-status-title">Harici Arşiv Diski</span>
+                    <span id="disk-status-title" data-i18n="diskFallback">Harici Arşiv Diski</span>
                     <span class="badge off" id="disk-badge">...</span>
                 </div>
                 <div class="storage-cap-summary" id="disk-cap-summary"></div>
@@ -1882,9 +1882,12 @@
             const floating = document.getElementById('transfer-floating');
 
             if (title) {
-                if (disk.connected && disk.label) title.innerText = `${disk.label} (${disk.drive_letter})`;
-                else if (disk.label) title.innerText = `${disk.label}`;
-                else title.innerText = t('diskFallback');
+                const rawLabel = String(disk.label || '').trim();
+                const isGeneric = !rawLabel || rawLabel === 'Harici Disk' || rawLabel === 'İsimsiz Sürücü' || rawLabel === 'External Disk';
+                const displayLabel = isGeneric ? t('diskFallback') : rawLabel;
+                title.innerText = (disk.connected && disk.drive_letter)
+                    ? `${displayLabel} (${disk.drive_letter})`
+                    : displayLabel;
             }
             if (hero) hero.classList.toggle('is-connected', !!disk.connected);
 
@@ -2099,7 +2102,7 @@
                                 <div class="disk-item-icon">${d.is_removable ? '🔌' : '💽'}</div>
                                 <div>
                                     <div class="disk-item-name">
-                                        <span>${escapeHtml(d.label)} (${escapeHtml(d.letter)})</span>
+                                        <span>${escapeHtml(d.label || t('diskFallback'))} (${escapeHtml(d.letter)})</span>
                                         ${badge}
                                         ${d.has_marker ? '<span class="badge on">✓ PodMedia</span>' : ''}
                                     </div>
