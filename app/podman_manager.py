@@ -73,6 +73,14 @@ EXTERNAL_DISK_CONTAINERS = {
     'media_center_bazarr',
 }
 
+EXTERNAL_DISK_PROBE_PATHS = {
+    'media_center_plex': '/media_external',
+    'media_center_jellyfin': '/media_external',
+    'media_center_radarr': '/movies_external',
+    'media_center_sonarr': '/series_external',
+    'media_center_bazarr': '/movies_external',
+}
+
 
 def get_active_media_server_container():
     return 'media_center_jellyfin' if features.get_features().get('media_server') == 'jellyfin' else 'media_center_plex'
@@ -239,7 +247,7 @@ def get_mode_containers(mode):
 
 def mode_needs_external_disk(mode):
     """Returns True if the given activity mode requires the external archive HDD to be awake."""
-    return normalize_mode(mode) in ('video', 'downloads')
+    return normalize_mode(mode) == 'video'
 
 
 def compute_target_for_modes(active_modes):
@@ -509,6 +517,7 @@ def ensure_external_mounts(use_external_disk=True, target_containers=None):
         os.makedirs(os.path.join(stub_abs, 'movies'), exist_ok=True)
         os.makedirs(os.path.join(stub_abs, 'series'), exist_ok=True)
 
+        vm_remounted = False
         if use_external_disk:
             if os.name == 'nt' and policy != 'manual':
                 disk_manager.wake_all_external_drives()
@@ -523,12 +532,13 @@ def ensure_external_mounts(use_external_disk=True, target_containers=None):
                     except Exception:
                         pass
                     if container_runtime.get_runtime_info().get("is_podman"):
-                        check_cmd = f"stat /mnt/{letter}/media >/dev/null 2>&1"
+                        check_cmd = f"mountpoint -q /mnt/{letter} && ls /mnt/{letter}/media >/dev/null 2>&1"
                         chk = subprocess.run(['podman', 'machine', 'ssh', check_cmd], capture_output=True, text=True, **subproc_kwargs())
                         if chk.returncode != 0:
                             yield f"[+] Mounting external disk ({letter.upper()}:) into Podman VM...\n"
                             mount_cmd = f"sudo umount -l /mnt/{letter} 2>/dev/null; sudo mkdir -p /mnt/{letter} && sudo mount -t drvfs '{letter.upper()}:\\' /mnt/{letter}"
                             subprocess.run(['podman', 'machine', 'ssh', mount_cmd], capture_output=True, text=True, **subproc_kwargs())
+                            vm_remounted = True
                 if os.name == 'nt':
                     expected_mount_tokens = (
                         f"/mnt/{letter}/media",
@@ -545,6 +555,7 @@ def ensure_external_mounts(use_external_disk=True, target_containers=None):
             yield "[i] Using disk-free stub mount (external HDD remains asleep for Music/Plexamp).\n"
             expected_mount_tokens = ("media_external_stub",)
 
+        running_containers = container_runtime.list_running_containers('media_center_')
         check_list = (set(target_containers) & EXTERNAL_DISK_CONTAINERS) if target_containers is not None else EXTERNAL_DISK_CONTAINERS
         for cname in check_list:
             mounts_str = container_runtime.inspect_format(cname, '{{range .Mounts}}{{.Source}} {{end}}')
@@ -552,6 +563,11 @@ def ensure_external_mounts(use_external_disk=True, target_containers=None):
             if mounts_str and not any(tok in mounts_norm for tok in expected_mount_tokens):
                 yield f"[i] Updating storage mount binding for {cname}...\n"
                 container_runtime.remove_container(cname, force=True)
+            elif mounts_str and use_external_disk and expected_mount_tokens != ("media_external_stub",) and cname in running_containers:
+                probe_path = EXTERNAL_DISK_PROBE_PATHS.get(cname)
+                if vm_remounted or (probe_path and not container_runtime.is_container_path_healthy(cname, probe_path)):
+                    yield f"[i] Refreshing stale external storage mount for {cname}...\n"
+                    container_runtime.remove_container(cname, force=True)
     except Exception as e:
         print("Error ensuring external mounts:", e)
 
@@ -795,7 +811,7 @@ def stop_all_containers_sync(power_down=True):
         if is_podman_machine_running():
             containers = sorted(container_runtime.list_running_containers('media_center_'))
             if containers:
-                container_runtime.stop_containers(containers, timeout_sec=2)
+                container_runtime.stop_containers(containers, timeout_sec=6)
         release_external_mounts(power_down=power_down)
     except Exception as e:
         print("Error during sync container cleanup:", e)
@@ -842,8 +858,13 @@ def start_single_app(app_name):
     for log in ensure_podman_machine():
         yield log
     cname = f"media_center_{app_name}"
+    use_ext = True
     if cname in EXTERNAL_DISK_CONTAINERS:
-        for log in ensure_external_mounts(use_external_disk=True, target_containers={cname}):
+        if app_name in ('plex', 'jellyfin'):
+            use_ext = True
+        else:
+            use_ext = bool(get_containers_using_external_disk()) or (get_disk_wake_policy() == 'always')
+        for log in ensure_external_mounts(use_external_disk=use_ext, target_containers={cname}):
             yield log
     for log in ensure_network():
         yield log
@@ -870,7 +891,7 @@ def start_single_app(app_name):
             folder = os.path.join('tools', 'vpn')
         yield f"[+] Starting '{app_name.upper()}' service...\n"
         work_dir = os.path.join(project_root, 'services', folder)
-        for log in run_command_generator(container_runtime.compose_up_cmd(service, cwd=work_dir), cwd=work_dir):
+        for log in run_command_generator(container_runtime.compose_up_cmd(service, cwd=work_dir), cwd=work_dir, force_stub=(not use_ext)):
             yield log
         if app_name in ('plex', 'jellyfin'):
             write_mode_state_file('video')

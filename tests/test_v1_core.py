@@ -38,6 +38,7 @@ class TestPodMediaV1Core(unittest.TestCase):
         arr_keys = {
             "enabled_providers", "allowed_hosts", "blacklisted_providers",
             "movie_library", "movie_library_ids", "series_library", "series_library_ids",
+            "excluded_tags",
         }
         for k, vals in parsed.items():
             parts = k.split("-")
@@ -443,9 +444,12 @@ class TestPodMediaV1Core(unittest.TestCase):
                             baz_state["profiles"] = json.loads(parsed["languages-profiles"][0])
                     return _DummyResp()
 
+                import bazarr_archive
                 with mock.patch.object(bootstrapper, "_wait_for_http", return_value=True), \
                      mock.patch.object(bootstrapper, "_http_json", side_effect=fake_http), \
-                     mock.patch.object(bootstrapper.urllib.request, "urlopen", side_effect=fake_urlopen):
+                     mock.patch.object(bootstrapper.urllib.request, "urlopen", side_effect=fake_urlopen), \
+                     mock.patch.object(bazarr_archive, "is_bazarr_mount_healthy_external", return_value=False), \
+                     mock.patch.object(bazarr_archive, "sync_archive_tags_in_arr", return_value={}):
                     res1 = bootstrapper._bootstrap_bazarr(wait_seconds=10)
                     res2 = bootstrapper._bootstrap_bazarr(wait_seconds=10)
 
@@ -1517,8 +1521,7 @@ class TestPodMediaV1Core(unittest.TestCase):
                 app_updater.VERSION_FILE = orig_vf
 
     def test_bazarr_archive_tagging_and_scheduled_sleep_cycle(self):
-        import io
-        import json
+        import contextlib
         import bazarr_archive
         import bootstrapper
         import container_runtime
@@ -1528,14 +1531,30 @@ class TestPodMediaV1Core(unittest.TestCase):
         from disk_manager import disk_manager
         from transfer_manager import transfer_manager
 
+        self.assertTrue(podman_manager.mode_needs_external_disk("video"))
+        self.assertFalse(podman_manager.mode_needs_external_disk("downloads"))
+        self.assertFalse(podman_manager.mode_needs_external_disk("music"))
+
         with tempfile.TemporaryDirectory() as tmpdir:
             orig_root = bazarr_archive.PROJECT_ROOT
             orig_cfg = bazarr_archive.CONFIG_FILE
             orig_state = bazarr_archive.STATE_FILE
+            orig_rdir = radarr_sonarr_sync.RADARR_DIR
+            orig_sdir = radarr_sonarr_sync.SONARR_DIR
             try:
                 bazarr_archive.PROJECT_ROOT = tmpdir
                 bazarr_archive.CONFIG_FILE = os.path.join(tmpdir, "config.properties")
                 bazarr_archive.STATE_FILE = os.path.join(tmpdir, "run", "bazarr_archive_state.json")
+                rdir = os.path.join(tmpdir, "radarr_cfg")
+                sdir = os.path.join(tmpdir, "sonarr_cfg")
+                os.makedirs(rdir, exist_ok=True)
+                os.makedirs(sdir, exist_ok=True)
+                with open(os.path.join(rdir, "config.xml"), "w", encoding="utf-8") as fp:
+                    fp.write("<Config><ApiKey>rkey123</ApiKey></Config>")
+                with open(os.path.join(sdir, "config.xml"), "w", encoding="utf-8") as fp:
+                    fp.write("<Config><ApiKey>skey456</ApiKey></Config>")
+                radarr_sonarr_sync.RADARR_DIR = rdir
+                radarr_sonarr_sync.SONARR_DIR = sdir
 
                 with open(bazarr_archive.CONFIG_FILE, "w", encoding="utf-8") as fp:
                     fp.write("[automation]\nbazarr_archive_schedule = daily\n")
@@ -1578,7 +1597,7 @@ class TestPodMediaV1Core(unittest.TestCase):
                 self.assertEqual(bazarr_archive._compute_excluded_tags(["anime"], exclude=True), ["anime", "podmedia-archived"])
                 self.assertEqual(bazarr_archive._compute_excluded_tags(["anime", "podmedia-archived"], exclude=False), ["anime"])
 
-                # 3. Verify wake -> mount -> un-exclude -> scan -> stub restore -> disk sleep (0 RPM)
+                # 3. Verify wake -> stale-mount heal -> Radarr recovery -> 3-stage Bazarr 1.6.3 tasks -> stub -> disk sleep
                 bazarr_cfg = os.path.join(tmpdir, "services", "tools", "bazarr", "config", "config", "config.yaml")
                 os.makedirs(os.path.dirname(bazarr_cfg), exist_ok=True)
                 with open(bazarr_cfg, "w", encoding="utf-8") as fp:
@@ -1588,63 +1607,121 @@ class TestPodMediaV1Core(unittest.TestCase):
                 released = []
                 excluded_history = []
                 wake_calls = []
-                bazarr_mounts = {"src": "/media_external_stub/series"}
+                triggered_tasks = []
+                task_active_polls = {}
+                bazarr_state = {"src": "e:/media/series", "healthy": False}
+                arr_mounts = {"media_center_radarr": "external", "media_center_sonarr": "stub"}
+                radarr_online_state = {"ok": False}
+
+                all_bazarr_jobs = [
+                    "update_movies",
+                    "update_series",
+                    "check_health",
+                    "movies_full_scan_subtitles",
+                    "series_full_scan_subtitles",
+                    "wanted_search_missing_subtitles_movies",
+                    "wanted_search_missing_subtitles_series",
+                    "upgrade_subtitles",
+                ]
 
                 def _mock_inspect(cname, fmt=""):
                     if cname == "media_center_bazarr":
-                        return bazarr_mounts["src"]
+                        return bazarr_state["src"]
                     return ""
 
+                def _mock_path_healthy(cname, cpath, timeout=4):
+                    if cname == "media_center_bazarr":
+                        return bool(bazarr_state["healthy"])
+                    return True
+
+                def _mock_mount_mode(cname):
+                    return arr_mounts.get(cname, "stub")
+
+                def _mock_arr_online(base_url, api_key):
+                    if "7878" in base_url:
+                        return radarr_online_state["ok"]
+                    return True
+
                 def _mock_run_cmd(cmd, cwd=None, force_stub=None):
-                    run_cmds.append((list(cmd), force_stub))
-                    if "bazarr" in cmd:
-                        bazarr_mounts["src"] = "/media_external_stub/series" if force_stub else "e:/media/series"
+                    cmd_str = " ".join(cmd) if isinstance(cmd, (list, tuple)) else str(cmd)
+                    run_cmds.append((cmd_str, force_stub))
+                    if "bazarr" in cmd_str:
+                        if force_stub:
+                            bazarr_state["src"] = "/media_external_stub/series"
+                            bazarr_state["healthy"] = False
+                        else:
+                            bazarr_state["src"] = "e:/media/series"
+                            bazarr_state["healthy"] = True
+                    if "radarr" in cmd_str:
+                        arr_mounts["media_center_radarr"] = "stub" if force_stub else "external"
+                        radarr_online_state["ok"] = True
+                    if "sonarr" in cmd_str:
+                        arr_mounts["media_center_sonarr"] = "stub" if force_stub else "external"
                     return iter(["ok\n"])
 
                 def _mock_http_json(url, headers=None, method="GET", payload=None, timeout=6):
                     if "/api/system/tasks" in url:
-                        return {"data": [
-                            {"task_id": "update_movies", "running": False},
-                            {"task_id": "wanted_search_missing_subtitles_movies", "running": False},
-                        ]}
+                        rows = []
+                        for jid in all_bazarr_jobs:
+                            rem = task_active_polls.get(jid, 0)
+                            is_running = rem > 0
+                            if is_running:
+                                task_active_polls[jid] = rem - 1
+                            rows.append({
+                                "job_id": jid,
+                                "job_running": is_running,
+                                "next_run_in": "in 59 minutes" if jid in triggered_tasks else "in 5 hours",
+                            })
+                        return {"data": rows}
                     return {}
+
+                def _mock_trigger(key, tid):
+                    triggered_tasks.append(tid)
+                    task_active_polls[tid] = 1
 
                 def _mock_set_excl(exclude=True, trigger_sync=True):
                     excluded_history.append(exclude)
                     return {"changed": True, "excluded": exclude}
 
-                with mock.patch.object(features, "get_features", return_value={"enable_bazarr": True}), \
-                     mock.patch.object(transfer_manager, "get_status", return_value={"active": False}), \
-                     mock.patch.object(container_runtime, "list_running_containers", side_effect=[
-                         {"media_center_radarr", "media_center_sonarr", "media_center_bazarr"},
-                         {"media_center_radarr", "media_center_sonarr", "media_center_bazarr"},
-                         {"media_center_radarr", "media_center_sonarr", "media_center_bazarr"},
-                     ]), \
-                     mock.patch.object(container_runtime, "inspect_format", side_effect=_mock_inspect), \
-                     mock.patch.object(podman_manager, "get_containers_using_external_disk", return_value=[]), \
-                     mock.patch.object(disk_manager, "get_active_disk", side_effect=[
-                         {"connected": False},
-                         {"connected": True, "letter": "E:", "media_path": "E:/media"},
-                     ]), \
-                     mock.patch.object(disk_manager, "wake_all_external_drives", side_effect=lambda: wake_calls.append(True) or True), \
-                     mock.patch.object(podman_manager, "ensure_podman_machine", return_value=iter([])), \
-                     mock.patch.object(podman_manager, "ensure_network", return_value=iter([])), \
-                     mock.patch.object(podman_manager, "ensure_external_mounts", return_value=iter([])), \
-                     mock.patch.object(podman_manager, "run_command_generator", side_effect=_mock_run_cmd), \
-                     mock.patch.object(container_runtime, "remove_container", return_value=True), \
-                     mock.patch.object(bootstrapper, "_wait_for_http", return_value=True), \
-                     mock.patch.object(bazarr_archive, "sync_archive_tags_in_arr", return_value={"radarr_tagged": 2, "radarr_untagged": 0, "sonarr_tagged": 1, "sonarr_untagged": 0}), \
-                     mock.patch.object(bazarr_archive, "set_bazarr_archive_excluded", side_effect=_mock_set_excl), \
-                     mock.patch.object(bazarr_archive, "_http_json", side_effect=_mock_http_json), \
-                     mock.patch.object(bazarr_archive, "_trigger_bazarr_task"), \
-                     mock.patch.object(podman_manager, "release_external_mounts_with_logs", side_effect=lambda power_down=True: released.append(power_down) or iter(["[✓] disk slept\n"])):
-                    logs = "".join(bazarr_archive.run_archive_subtitle_scan_gen(force=True, poll_interval=0.01, max_wait=2.0))
+                with contextlib.ExitStack() as stack:
+                    for ctx in (
+                        mock.patch.object(features, "get_features", return_value={"enable_bazarr": True}),
+                        mock.patch.object(transfer_manager, "get_status", return_value={"active": False}),
+                        mock.patch.object(container_runtime, "list_running_containers", return_value={"media_center_radarr", "media_center_sonarr", "media_center_bazarr"}),
+                        mock.patch.object(container_runtime, "inspect_format", side_effect=_mock_inspect),
+                        mock.patch.object(container_runtime, "is_container_path_healthy", side_effect=_mock_path_healthy),
+                        mock.patch.object(podman_manager, "get_container_mount_mode", side_effect=_mock_mount_mode),
+                        mock.patch.object(podman_manager, "get_containers_using_external_disk", return_value=[]),
+                        mock.patch.object(podman_manager, "get_disk_wake_policy", return_value="media_only"),
+                        mock.patch.object(radarr_sonarr_sync, "_is_service_online", side_effect=_mock_arr_online),
+                        mock.patch.object(disk_manager, "get_active_disk", side_effect=[
+                            {"connected": False},
+                            {"connected": True, "letter": "E:", "media_path": "E:/media"},
+                        ]),
+                        mock.patch.object(disk_manager, "wake_all_external_drives", side_effect=lambda: wake_calls.append(True) or True),
+                        mock.patch.object(podman_manager, "ensure_podman_machine", return_value=iter([])),
+                        mock.patch.object(podman_manager, "ensure_network", return_value=iter([])),
+                        mock.patch.object(podman_manager, "ensure_external_mounts", return_value=iter([])),
+                        mock.patch.object(podman_manager, "run_command_generator", side_effect=_mock_run_cmd),
+                        mock.patch.object(container_runtime, "remove_container", return_value=True),
+                        mock.patch.object(bootstrapper, "_wait_for_http", return_value=True),
+                        mock.patch.object(bazarr_archive, "sync_archive_tags_in_arr", return_value={"radarr_tagged": 2, "radarr_untagged": 0, "sonarr_tagged": 1, "sonarr_untagged": 0}),
+                        mock.patch.object(bazarr_archive, "set_bazarr_archive_excluded", side_effect=_mock_set_excl),
+                        mock.patch.object(bazarr_archive, "_http_json", side_effect=_mock_http_json),
+                        mock.patch.object(bazarr_archive, "_trigger_bazarr_task", side_effect=_mock_trigger),
+                        mock.patch.object(podman_manager, "release_external_mounts_with_logs", side_effect=lambda power_down=True: released.append(power_down) or iter(["[✓] disk slept\n"])),
+                    ):
+                        stack.enter_context(ctx)
+                    logs = "".join(bazarr_archive.run_archive_subtitle_scan_gen(force=True, poll_interval=0.01, max_wait=5.0))
 
                 self.assertEqual(len(wake_calls), 1)
                 self.assertEqual(excluded_history, [False, True])
                 self.assertEqual(released, [True])
-                self.assertEqual(run_cmds[0][1], False)  # Mounted to real external disk
-                self.assertEqual(run_cmds[-1][1], True)  # Restored stub mount
+                self.assertEqual(arr_mounts["media_center_radarr"], "stub")
+                self.assertTrue(radarr_online_state["ok"])
+                self.assertEqual(run_cmds[-1][1], True)  # Bazarr restored to stub mount
+                for expected_job in all_bazarr_jobs:
+                    self.assertIn(expected_job, triggered_tasks)
                 self.assertIn("Arşiv bakımı tamamlandı", logs)
                 self.assertEqual(bazarr_archive.load_state()["last_status"], "ok")
                 self.assertFalse(bazarr_archive.is_scan_due())
@@ -1652,25 +1729,34 @@ class TestPodMediaV1Core(unittest.TestCase):
                 # 4. When Video mode (Plex) is already using external disk, NEVER sleep the disk
                 released2 = []
                 excluded2 = []
-                bazarr_mounts["src"] = "/media_external_stub/series"
-                with mock.patch.object(features, "get_features", return_value={"enable_bazarr": True}), \
-                     mock.patch.object(transfer_manager, "get_status", return_value={"active": False}), \
-                     mock.patch.object(container_runtime, "list_running_containers", return_value={"media_center_plex", "media_center_bazarr"}), \
-                     mock.patch.object(container_runtime, "inspect_format", side_effect=_mock_inspect), \
-                     mock.patch.object(podman_manager, "get_containers_using_external_disk", return_value=["media_center_plex"]), \
-                     mock.patch.object(disk_manager, "get_active_disk", return_value={"connected": True, "letter": "E:", "media_path": "E:/media"}), \
-                     mock.patch.object(podman_manager, "ensure_podman_machine", return_value=iter([])), \
-                     mock.patch.object(podman_manager, "ensure_network", return_value=iter([])), \
-                     mock.patch.object(podman_manager, "ensure_external_mounts", return_value=iter([])), \
-                     mock.patch.object(podman_manager, "run_command_generator", side_effect=_mock_run_cmd), \
-                     mock.patch.object(container_runtime, "stop_containers"), \
-                     mock.patch.object(bootstrapper, "_wait_for_http", return_value=True), \
-                     mock.patch.object(bazarr_archive, "sync_archive_tags_in_arr", return_value={"radarr_tagged": 0, "radarr_untagged": 0, "sonarr_tagged": 0, "sonarr_untagged": 0}), \
-                     mock.patch.object(bazarr_archive, "set_bazarr_archive_excluded", side_effect=lambda exclude=True, trigger_sync=True: excluded2.append(exclude) or {"changed": True}), \
-                     mock.patch.object(bazarr_archive, "_http_json", side_effect=_mock_http_json), \
-                     mock.patch.object(bazarr_archive, "_trigger_bazarr_task"), \
-                     mock.patch.object(podman_manager, "release_external_mounts_with_logs", side_effect=lambda power_down=True: released2.append(power_down) or iter([])):
-                    logs2 = "".join(bazarr_archive.run_archive_subtitle_scan_gen(force=True, poll_interval=0.01, max_wait=2.0))
+                bazarr_state["src"] = "/media_external_stub/series"
+                bazarr_state["healthy"] = False
+                with contextlib.ExitStack() as stack:
+                    for ctx in (
+                        mock.patch.object(features, "get_features", return_value={"enable_bazarr": True}),
+                        mock.patch.object(transfer_manager, "get_status", return_value={"active": False}),
+                        mock.patch.object(container_runtime, "list_running_containers", return_value={"media_center_plex", "media_center_bazarr", "media_center_radarr", "media_center_sonarr"}),
+                        mock.patch.object(container_runtime, "inspect_format", side_effect=_mock_inspect),
+                        mock.patch.object(container_runtime, "is_container_path_healthy", side_effect=_mock_path_healthy),
+                        mock.patch.object(podman_manager, "get_containers_using_external_disk", return_value=["media_center_plex"]),
+                        mock.patch.object(podman_manager, "get_disk_wake_policy", return_value="media_only"),
+                        mock.patch.object(radarr_sonarr_sync, "_is_service_online", return_value=True),
+                        mock.patch.object(disk_manager, "get_active_disk", return_value={"connected": True, "letter": "E:", "media_path": "E:/media"}),
+                        mock.patch.object(podman_manager, "ensure_podman_machine", return_value=iter([])),
+                        mock.patch.object(podman_manager, "ensure_network", return_value=iter([])),
+                        mock.patch.object(podman_manager, "ensure_external_mounts", return_value=iter([])),
+                        mock.patch.object(podman_manager, "run_command_generator", side_effect=_mock_run_cmd),
+                        mock.patch.object(container_runtime, "remove_container", return_value=True),
+                        mock.patch.object(container_runtime, "stop_containers"),
+                        mock.patch.object(bootstrapper, "_wait_for_http", return_value=True),
+                        mock.patch.object(bazarr_archive, "sync_archive_tags_in_arr", return_value={"radarr_tagged": 0, "radarr_untagged": 0, "sonarr_tagged": 0, "sonarr_untagged": 0}),
+                        mock.patch.object(bazarr_archive, "set_bazarr_archive_excluded", side_effect=lambda exclude=True, trigger_sync=True: excluded2.append(exclude) or {"changed": True}),
+                        mock.patch.object(bazarr_archive, "_http_json", side_effect=_mock_http_json),
+                        mock.patch.object(bazarr_archive, "_trigger_bazarr_task", side_effect=_mock_trigger),
+                        mock.patch.object(podman_manager, "release_external_mounts_with_logs", side_effect=lambda power_down=True: released2.append(power_down) or iter([])),
+                    ):
+                        stack.enter_context(ctx)
+                    logs2 = "".join(bazarr_archive.run_archive_subtitle_scan_gen(force=True, poll_interval=0.01, max_wait=5.0))
                 self.assertEqual(released2, [])
                 self.assertEqual(excluded2, [False])
                 self.assertIn("disk açık bırakıldı", logs2)
@@ -1678,6 +1764,8 @@ class TestPodMediaV1Core(unittest.TestCase):
                 bazarr_archive.PROJECT_ROOT = orig_root
                 bazarr_archive.CONFIG_FILE = orig_cfg
                 bazarr_archive.STATE_FILE = orig_state
+                radarr_sonarr_sync.RADARR_DIR = orig_rdir
+                radarr_sonarr_sync.SONARR_DIR = orig_sdir
 
     def test_brand_logo_assets_present(self):
         assets = [

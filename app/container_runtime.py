@@ -210,6 +210,20 @@ def inspect_format(cname, fmt, timeout=5):
     return ""
 
 
+def is_container_path_healthy(cname, container_path, timeout=4):
+    """Returns True if container_path inside a running container is readable (catches stale WSL/DrvFs mounts)."""
+    if not cname or not container_path:
+        return False
+    try:
+        res = subprocess.run(
+            [cli(), "exec", cname, "ls", container_path],
+            capture_output=True, text=True, timeout=timeout, **subproc_kwargs()
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
 def stop_containers(names, timeout_sec=None):
     if not names:
         return False

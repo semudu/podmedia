@@ -1480,19 +1480,21 @@ def _bootstrap_bazarr(wait_seconds=35, force_sync=False):
 
         try:
             import bazarr_archive
-            if not bazarr_archive.is_bazarr_mounted_to_external_disk():
+            if not bazarr_archive._scan_lock.locked():
+                ext_healthy = bazarr_archive.is_bazarr_mount_healthy_external()
                 rad_excl = [str(t).strip() for t in (rad_cfg.get("excluded_tags") or []) if str(t).strip()]
                 son_excl = [str(t).strip() for t in (son_cfg.get("excluded_tags") or []) if str(t).strip()]
-                rad_next = bazarr_archive._compute_excluded_tags(rad_excl, exclude=True)
-                son_next = bazarr_archive._compute_excluded_tags(son_excl, exclude=True)
+                rad_next = bazarr_archive._compute_excluded_tags(rad_excl, exclude=(not ext_healthy))
+                son_next = bazarr_archive._compute_excluded_tags(son_excl, exclude=(not ext_healthy))
                 if rad_next != rad_excl or son_next != son_excl:
                     for tag_val in (rad_next or [""]):
                         form_pairs.append(("settings-radarr-excluded_tags", tag_val))
                     for tag_val in (son_next or [""]):
                         form_pairs.append(("settings-sonarr-excluded_tags", tag_val))
                     need_update = True
-                    changes.append("bazarr:archive_stub_exclude")
-                threading.Thread(target=bazarr_archive.sync_archive_tags_in_arr, daemon=True).start()
+                    changes.append("bazarr:archive_ext_include" if ext_healthy else "bazarr:archive_stub_exclude")
+                if not ext_healthy:
+                    threading.Thread(target=bazarr_archive.sync_archive_tags_in_arr, daemon=True).start()
         except Exception:
             pass
 

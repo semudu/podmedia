@@ -368,7 +368,7 @@ class AppHandler(BaseHTTPRequestHandler):
 
         if path == '/api/v1/disk/sleep':
             if podman_manager.get_containers_using_external_disk():
-                self.send_json({"status": "error", "message": "Stop Video/Downloads modes before sleeping external disk."}, 409)
+                self.send_json({"status": "error", "message": "Stop Video mode before sleeping external disk."}, 409)
                 return
             podman_manager.release_external_mounts(power_down=True)
             self.send_json({"status": "ok", "external_disk": podman_manager.get_external_disk_info()})
@@ -596,7 +596,7 @@ class AppHandler(BaseHTTPRequestHandler):
             if active_disk_svcs:
                 self.send_json({
                     "status": "error",
-                    "message": "Diski uyutmadan önce harici diski kullanan modları (Film & Dizi / İndirme) kapatın."
+                    "message": "Diski uyutmadan önce harici diski kullanan Film & Dizi modunu kapatın."
                 })
                 return
             podman_manager.release_external_mounts(power_down=True)
