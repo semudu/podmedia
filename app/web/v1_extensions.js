@@ -11,6 +11,7 @@
     let cachedImages = null;
     let cachedCatalogMeta = null;
     let cachedAppUpdate = null;
+    let cachedMaintenanceStatus = null;
     let cachedTraktConfigured = false;
     let loadedMediaServer = 'plex';
     let loadedTraktAvailable = false;
@@ -432,32 +433,41 @@
         const dlOn = el('set-enable-downloads') ? !!el('set-enable-downloads').checked : true;
         const musOn = el('set-enable-music') ? !!el('set-enable-music').checked : true;
         const bazOn = dlOn && (el('set-enable-bazarr') ? !!el('set-enable-bazarr').checked : false);
+        const mvAct = el('set-watched-movie-action')?.value || 'keep';
+        const tvStrat = el('set-tv-download-strategy')?.value || 'first_season_progressive';
+        const showTrakt = !isJellyfin && loadedTraktAvailable;
 
-        // Coupled sub-module toggles inside Settings
+        // Coupled sub-module toggles inside Advanced Settings
         setDisplay('set-row-bazarr', dlOn, 'flex');
         setDisplay('set-row-vpn', dlOn, 'flex');
         // Jellyseerr is ONLY for Jellyfin + Downloads (Plex has native Watchlist + Trakt)
         setDisplay('set-row-jellyseerr', isJellyfin && dlOn, 'flex');
 
-        // Hide Downloads / Music setting groups if disabled
+        // Basic Settings group & conditional fields
         setDisplay('set-group-downloads-box', dlOn);
-        setDisplay('set-bazarr-config-grid', dlOn && bazOn, 'grid');
+        setDisplay('set-field-movie-keep-rating', dlOn && mvAct !== 'keep', 'flex');
+        setDisplay('set-field-tv-prefetch-buffer', dlOn && tvStrat === 'pilot_progressive', 'flex');
+        setDisplay('set-bazarr-prefs-box', dlOn && bazOn);
         setDisplay('set-group-music-box', musOn);
+        setDisplay('set-field-dl-limit', dlOn, 'flex');
+        setDisplay('set-field-up-limit', dlOn, 'flex');
 
-        // Coupled Plex-only vs Jellyfin-only settings inside Network & Music groups
-        const plexNetTitle = el('set-network-group-title');
-        if (plexNetTitle) {
-            plexNetTitle.innerText = isJellyfin
-                ? (isTr() ? 'Jellyfin & Ağ' : 'Jellyfin & Network')
-                : (isTr() ? 'Plex, Trakt & Ağ' : 'Plex, Trakt & Network');
-        }
+        // Advanced Settings conditional fields & integrations
         setDisplay('set-field-plex-ip', !isJellyfin, 'flex');
         setDisplay('set-field-plex-host', !isJellyfin, 'flex');
         setDisplay('set-field-jellyfin-user', isJellyfin, 'flex');
         setDisplay('set-field-jellyfin-pass', isJellyfin, 'flex');
-        setDisplay('trakt-threshold-field', !isJellyfin && loadedTraktAvailable, 'flex');
-        setDisplay('trakt-ratings-field', !isJellyfin && loadedTraktAvailable, 'flex');
-        setDisplay('trakt-watched-field', !isJellyfin && loadedTraktAvailable, 'flex');
+        setDisplay('set-field-sync-minutes', dlOn, 'flex');
+        setDisplay('set-field-auto-rename', dlOn, 'flex');
+
+        setDisplay('set-trakt-adv-grid', showTrakt, 'grid');
+        setDisplay('trakt-threshold-field', showTrakt, 'flex');
+        setDisplay('trakt-ratings-field', showTrakt, 'flex');
+        setDisplay('trakt-watched-field', showTrakt, 'flex');
+        setDisplay('set-bazarr-creds-grid', dlOn && bazOn, 'grid');
+        setDisplay('set-music-adv-grid', musOn, 'grid');
+        setDisplay('set-group-integrations-box', showTrakt || (dlOn && bazOn) || musOn);
+
         // Plexamp-specific rating/delete automation applies only to Plex ecosystem
         setDisplay('set-row-plexamp-dislike', !isJellyfin, 'flex');
         setDisplay('set-row-plexamp-ratings', !isJellyfin, 'flex');
@@ -540,6 +550,12 @@
         setDisplay('svc-row-jellyseerr', !!f.enable_jellyseerr, 'flex');
         setDisplay('svc-row-gluetun', !!f.enable_vpn, 'flex');
         setDisplay('svc-group-music', !!f.enable_music);
+        setDisplay('admin-maintenance-panel', !!(f.enable_downloads || f.enable_music));
+        setDisplay('maint-row-watched', !!f.enable_downloads, 'flex');
+        setDisplay('maint-row-watchlist', !!f.enable_downloads, 'flex');
+        setDisplay('maint-row-bazarr', !!(f.enable_downloads && f.enable_bazarr), 'flex');
+        setDisplay('maint-row-music-cleanup', !!f.enable_music, 'flex');
+        setDisplay('maint-row-music-discovery', !!f.enable_music, 'flex');
 
         if (typeof updateServiceRow === 'function') {
             const jfStub = (containers.media_center_jellyfin && data.plex_disk_mode === 'stub')
@@ -606,6 +622,7 @@
         } else if (el('view-admin')?.classList.contains('active')) {
             fetchImageStatus();
             fetchAppUpdateStatus();
+            if (!cachedMaintenanceStatus) fetchMaintenanceStatus();
         }
     }
 
@@ -702,26 +719,124 @@
         };
     }
 
-    async function fetchBazarrArchiveStatus() {
-        const metaEl = el('bazarr-archive-meta');
-        if (!metaEl) return;
-        const tr = isTr();
+    function _formatMaintTimestamp(ts, tr) {
+        const n = Number(ts || 0);
+        if (n <= 0) return '';
         try {
-            const res = await fetch('/api/bazarr/archive-scan/status');
+            return new Date(n * 1000).toLocaleString(tr ? 'tr-TR' : 'en-US', {
+                month: 'short',
+                day: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+            });
+        } catch (e) {
+            return '';
+        }
+    }
+
+    function _renderTaskRunMeta(nodeId, runObj, prefixText) {
+        const node = el(nodeId);
+        if (!node) return;
+        const tr = isTr();
+        const parts = [];
+        if (prefixText) parts.push(prefixText);
+        if (runObj && Number(runObj.last_run_ts || 0) > 0) {
+            const dt = _formatMaintTimestamp(runObj.last_run_ts, tr);
+            const prefix = tr ? `Son işlem: ${dt}` : `Last run: ${dt}`;
+            parts.push(runObj.last_summary ? `${prefix} · ${runObj.last_summary}` : prefix);
+        } else {
+            parts.push(tr ? 'Henüz çalıştırılmadı' : 'Not run yet');
+        }
+        node.innerText = parts.join(' | ');
+        node.style.color = (runObj && runObj.last_status === 'error') ? 'var(--red)' : '';
+    }
+
+    function renderMaintenanceStatus() {
+        const d = cachedMaintenanceStatus;
+        if (!d || d.status !== 'ok') return;
+        const tr = isTr();
+        const runs = d.last_runs || {};
+
+        const moviePolicyTr = {
+            keep: 'Korunuyor',
+            delete_after_rating: 'Puan sonrası sil',
+            delete_after_24h: '24s sonra sil',
+            delete_immediate: 'İzleme sonrası sil',
+        };
+        const moviePolicyEn = {
+            keep: 'Keep',
+            delete_after_rating: 'After rating',
+            delete_after_24h: 'After 24h',
+            delete_immediate: 'Immediate',
+        };
+        const tvPolicyTr = {
+            keep: 'Korunuyor',
+            delete_season_after_rating: 'Sezon + puan sonrası',
+            delete_episode_after_24h: 'Bölüm 24s sonra',
+            delete_episode_immediate: 'Bölüm hemen',
+        };
+        const tvPolicyEn = {
+            keep: 'Keep',
+            delete_season_after_rating: 'Season after rating',
+            delete_episode_after_24h: 'Episode after 24h',
+            delete_episode_immediate: 'Episode immediate',
+        };
+        const mPol = d.watched_movie_action || d.watched_media_action || 'keep';
+        const tPol = d.watched_tv_action || 'keep';
+        const keepMin = Number(d.movie_keep_min_rating ?? 10);
+        const starMap = { 10: '5★', 9: '4.5★+', 8: '4★+' };
+        const favNote = (mPol !== 'keep' && keepMin > 0 && starMap[keepMin])
+            ? (tr ? ` (★${starMap[keepMin]} hariç)` : ` (${starMap[keepMin]} kept)`)
+            : '';
+        const polText = tr
+            ? `Film: ${moviePolicyTr[mPol] || mPol}${favNote} · Dizi: ${tvPolicyTr[tPol] || tPol}`
+            : `Movies: ${moviePolicyEn[mPol] || mPol}${favNote} · TV: ${tvPolicyEn[tPol] || tPol}`;
+        _renderTaskRunMeta('maint-meta-watched', runs.watched_cleanup, polText);
+
+        const bzEl = el('bazarr-archive-meta');
+        const bz = d.bazarr_archive || {};
+        if (bzEl) {
+            if (bz.running) {
+                bzEl.innerText = tr ? 'Arşiv taraması sürüyor...' : 'Archive scan running...';
+                bzEl.style.color = 'var(--accent)';
+            } else if (Number(bz.last_run_ts || 0) > 0) {
+                const dt = _formatMaintTimestamp(bz.last_run_ts, tr);
+                const base = tr ? `Son bakım: ${dt}` : `Last scan: ${dt}`;
+                bzEl.innerText = bz.last_summary ? `${base} · ${bz.last_summary}` : base;
+                bzEl.style.color = (bz.last_status === 'error') ? 'var(--red)' : '';
+            } else {
+                bzEl.innerText = tr ? 'Henüz arşiv bakımı yapılmadı' : 'Not scanned yet';
+                bzEl.style.color = '';
+            }
+        }
+
+        const excl = d.exclusions || {};
+        const mCnt = Number(excl.movies || 0);
+        const sCnt = Number(excl.series || 0);
+        const exclText = tr
+            ? `Hariç tutulan: ${mCnt} film, ${sCnt} dizi`
+            : `Exclusions: ${mCnt} movies, ${sCnt} series`;
+        _renderTaskRunMeta('maint-meta-watchlist', runs.watchlist_sync, exclText);
+        _renderTaskRunMeta('maint-meta-music-cleanup', runs.music_cleanup, '');
+        _renderTaskRunMeta('maint-meta-music-discovery', runs.music_discovery, '');
+    }
+
+    async function fetchMaintenanceStatus() {
+        try {
+            const res = await fetch('/api/maintenance/status');
             const d = await res.json();
             if (!d || d.status !== 'ok') return;
-            if (d.running) {
-                metaEl.innerText = tr ? 'Arşiv taraması sürüyor...' : 'Archive scan running...';
-                metaEl.style.color = 'var(--accent)';
-            } else if (d.last_run_ts > 0) {
-                const dt = new Date(d.last_run_ts * 1000).toLocaleDateString(tr ? 'tr-TR' : 'en-US');
-                metaEl.innerText = tr ? `Son bakım: ${dt}` : `Last scan: ${dt}`;
-                metaEl.style.color = '';
-            } else {
-                metaEl.innerText = tr ? 'Henüz arşiv bakımı yapılmadı' : 'Not scanned yet';
-                metaEl.style.color = '';
-            }
+            cachedMaintenanceStatus = d;
+            renderMaintenanceStatus();
         } catch (e) {}
+    }
+
+    async function fetchBazarrArchiveStatus() {
+        return fetchMaintenanceStatus();
+    }
+
+    function runMaintenanceAction(action) {
+        if (typeof triggerAction === 'function') triggerAction(action, '');
     }
 
     function runBazarrArchiveScanNow() {
@@ -948,6 +1063,9 @@
         updatePodMediaApp,
         openUpdatesPanel,
         refreshUpdatesPanel,
+        fetchMaintenanceStatus,
+        renderMaintenanceStatus,
+        runMaintenanceAction,
         fetchBazarrArchiveStatus,
         runBazarrArchiveScanNow,
         updateServiceImage,

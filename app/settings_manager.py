@@ -373,6 +373,57 @@ def _write_allowed_hosts(hosts_csv):
     return changed_services
 
 
+_VALID_MOVIE_ACTIONS = ("keep", "delete_after_rating", "delete_after_24h", "delete_immediate")
+_VALID_TV_ACTIONS = ("keep", "delete_season_after_rating", "delete_episode_after_24h", "delete_episode_immediate")
+_VALID_TV_STRATEGIES = ("all", "first_season", "first_season_progressive", "pilot_progressive")
+_LEGACY_TO_TV_ACTION = {
+    "keep": "keep",
+    "delete_after_rating": "delete_season_after_rating",
+    "delete_after_24h": "delete_episode_after_24h",
+    "delete_immediate": "delete_episode_immediate",
+}
+
+
+def _normalize_movie_keep_rating(value):
+    try:
+        ival = int(value)
+        if ival in (0, 8, 9, 10):
+            return ival
+    except Exception:
+        pass
+    return 10
+
+
+def _sync_sonarr_import_list_monitor(strategy):
+    """Aligns Sonarr Import List shouldMonitor and monitorNewItems with tv_download_strategy."""
+    target_monitor = "all" if strategy == "all" else ("pilot" if strategy == "pilot_progressive" else "firstSeason")
+    target_new = "all" if target_monitor == "all" else "none"
+    key = radarr_sonarr_sync._get_api_key(os.path.join(radarr_sonarr_sync.SONARR_DIR, "config.xml"))
+    if not key or not radarr_sonarr_sync._is_service_online("http://127.0.0.1:8989", key):
+        return False
+    changed = False
+    try:
+        lists = radarr_sonarr_sync._api_request("http://127.0.0.1:8989", key, "/api/v3/importlist", timeout=4) or []
+        for lst in lists:
+            if not isinstance(lst, dict) or not lst.get("id"):
+                continue
+            if lst.get("shouldMonitor") != target_monitor or lst.get("monitorNewItems") != target_new:
+                lst["shouldMonitor"] = target_monitor
+                lst["monitorNewItems"] = target_new
+                radarr_sonarr_sync._api_request(
+                    "http://127.0.0.1:8989",
+                    key,
+                    f"/api/v3/importlist/{lst['id']}",
+                    method="PUT",
+                    payload=lst,
+                    timeout=5,
+                )
+                changed = True
+    except Exception:
+        pass
+    return changed
+
+
 def get_settings():
     cfg = configparser.ConfigParser()
     if os.path.exists(CONFIG_PROPERTIES_PATH):
@@ -389,10 +440,32 @@ def get_settings():
     feats = features.get_features()
     rt_info = container_runtime.get_runtime_info()
 
+    legacy_watched = cfg.get("automation", "watched_media_action", fallback="keep").strip()
+    if legacy_watched not in _VALID_MOVIE_ACTIONS:
+        legacy_watched = "keep"
+    watched_movie_action = cfg.get("automation", "watched_movie_action", fallback="").strip() or legacy_watched
+    if watched_movie_action not in _VALID_MOVIE_ACTIONS:
+        watched_movie_action = legacy_watched
+    raw_tv_action = cfg.get("automation", "watched_tv_action", fallback="").strip()
+    watched_tv_action = raw_tv_action if raw_tv_action in _VALID_TV_ACTIONS else _LEGACY_TO_TV_ACTION.get(legacy_watched, "keep")
+    movie_keep_min_rating = _normalize_movie_keep_rating(cfg.get("automation", "movie_keep_min_rating", fallback="10"))
+    tv_strategy = cfg.get("automation", "tv_download_strategy", fallback="first_season_progressive").strip()
+    if tv_strategy not in _VALID_TV_STRATEGIES:
+        tv_strategy = "first_season_progressive"
+    try:
+        tv_buffer = max(1, min(10, int(cfg.get("automation", "tv_prefetch_buffer", fallback="3") or 3)))
+    except Exception:
+        tv_buffer = 3
+
     return {
         "server_port": cfg.getint("server", "port", fallback=3000),
         "watchlist_sync_minutes": cfg.getint("automation", "watchlist_sync_minutes", fallback=5),
-        "watched_media_action": cfg.get("automation", "watched_media_action", fallback="keep"),
+        "watched_media_action": watched_movie_action,
+        "watched_movie_action": watched_movie_action,
+        "movie_keep_min_rating": movie_keep_min_rating,
+        "watched_tv_action": watched_tv_action,
+        "tv_download_strategy": tv_strategy,
+        "tv_prefetch_buffer": tv_buffer,
         "disk_wake_policy": cfg.get("automation", "disk_wake_policy", fallback="media_only"),
         "idle_exit": feats["idle_exit"],
         "subtitle_languages": feats["subtitle_languages"],
@@ -455,10 +528,47 @@ def save_settings(payload):
     restart_targets = []
 
     port = max(1024, min(65535, int(payload.get("server_port", old_port))))
-    sync_min = max(1, min(180, int(payload.get("watchlist_sync_minutes", 5))))
-    watched_action = str(payload.get("watched_media_action", "keep")).strip()
-    if watched_action not in ("keep", "delete_after_rating", "delete_after_24h", "delete_immediate"):
-        watched_action = "keep"
+    sync_min = max(1, min(180, int(payload.get("watchlist_sync_minutes", cfg.getint("automation", "watchlist_sync_minutes", fallback=5)))))
+
+    legacy_in = str(payload.get("watched_media_action", "") or "").strip()
+    existing_legacy = cfg.get("automation", "watched_media_action", fallback="keep").strip()
+    if "watched_movie_action" in payload:
+        watched_movie_action = str(payload.get("watched_movie_action") or "keep").strip()
+    elif legacy_in:
+        watched_movie_action = legacy_in
+    else:
+        watched_movie_action = cfg.get("automation", "watched_movie_action", fallback=existing_legacy).strip()
+    if watched_movie_action not in _VALID_MOVIE_ACTIONS:
+        watched_movie_action = "keep"
+
+    if "watched_tv_action" in payload:
+        watched_tv_action = str(payload.get("watched_tv_action") or "keep").strip()
+    elif "watched_media_action" in payload and legacy_in in _LEGACY_TO_TV_ACTION:
+        watched_tv_action = _LEGACY_TO_TV_ACTION[legacy_in]
+    else:
+        existing_tv = cfg.get("automation", "watched_tv_action", fallback="").strip()
+        watched_tv_action = existing_tv if existing_tv in _VALID_TV_ACTIONS else _LEGACY_TO_TV_ACTION.get(watched_movie_action, "keep")
+    if watched_tv_action not in _VALID_TV_ACTIONS:
+        watched_tv_action = "keep"
+
+    watched_action = watched_movie_action
+    movie_keep_min_rating = (
+        _normalize_movie_keep_rating(payload.get("movie_keep_min_rating"))
+        if "movie_keep_min_rating" in payload
+        else _normalize_movie_keep_rating(cfg.get("automation", "movie_keep_min_rating", fallback="10"))
+    )
+    tv_download_strategy = str(
+        payload.get("tv_download_strategy")
+        or cfg.get("automation", "tv_download_strategy", fallback="first_season_progressive")
+    ).strip()
+    if tv_download_strategy not in _VALID_TV_STRATEGIES:
+        tv_download_strategy = "first_season_progressive"
+    try:
+        raw_buf = payload.get("tv_prefetch_buffer", cfg.get("automation", "tv_prefetch_buffer", fallback="3"))
+        tv_prefetch_buffer = max(1, min(10, int(raw_buf or 3)))
+    except Exception:
+        tv_prefetch_buffer = 3
+
     disk_wake = str(payload.get("disk_wake_policy", "media_only")).strip().lower()
     if disk_wake not in ("media_only", "manual", "always"):
         disk_wake = "media_only"
@@ -482,6 +592,11 @@ def save_settings(payload):
         cfg.set("podman", "network", "media_center_net")
     cfg.set("automation", "watchlist_sync_minutes", str(sync_min))
     cfg.set("automation", "watched_media_action", watched_action)
+    cfg.set("automation", "watched_movie_action", watched_movie_action)
+    cfg.set("automation", "movie_keep_min_rating", str(movie_keep_min_rating))
+    cfg.set("automation", "watched_tv_action", watched_tv_action)
+    cfg.set("automation", "tv_download_strategy", tv_download_strategy)
+    cfg.set("automation", "tv_prefetch_buffer", str(tv_prefetch_buffer))
     cfg.set("automation", "disk_wake_policy", disk_wake)
     cfg.set("automation", "music_start_slskd", "true" if music_start_slskd else "false")
     cfg.set("automation", "delete_disliked_music", "true" if delete_disliked_music else "false")
@@ -555,12 +670,17 @@ def save_settings(payload):
     if port != old_port:
         restart_targets.append("podmedia")
 
-    # Apply live Watchlist interval, watched-media policy & music rating sync immediately
+    # Apply live Watchlist interval, watched-media policies, TV prefetch & music rating sync immediately
     try:
         import media_watcher
         if media_watcher.watcher_instance:
             media_watcher.watcher_instance.import_list_sync_interval = sync_min * 60
             media_watcher.watcher_instance.watched_media_action = watched_action
+            media_watcher.watcher_instance.watched_movie_action = watched_movie_action
+            media_watcher.watcher_instance.movie_keep_min_rating = movie_keep_min_rating
+            media_watcher.watcher_instance.watched_tv_action = watched_tv_action
+            media_watcher.watcher_instance.tv_download_strategy = tv_download_strategy
+            media_watcher.watcher_instance.tv_prefetch_buffer = tv_prefetch_buffer
             media_watcher.watcher_instance.delete_disliked_music = delete_disliked_music
             media_watcher.watcher_instance.sync_music_ratings = sync_music_ratings
             media_watcher.watcher_instance.music_discovery_schedule = disc_sched
@@ -575,6 +695,7 @@ def save_settings(payload):
             ).start()
     except Exception:
         pass
+    _sync_sonarr_import_list_monitor(tv_download_strategy)
     if disk_wake in ("media_only", "manual"):
         try:
             if not podman_manager.get_containers_using_external_disk():
@@ -669,6 +790,11 @@ def reset_to_defaults():
         "server_port": 3000,
         "watchlist_sync_minutes": 5,
         "watched_media_action": "keep",
+        "watched_movie_action": "keep",
+        "movie_keep_min_rating": 10,
+        "watched_tv_action": "keep",
+        "tv_download_strategy": "first_season_progressive",
+        "tv_prefetch_buffer": 3,
         "disk_wake_policy": "media_only",
         "music_start_slskd": True,
         "delete_disliked_music": True,

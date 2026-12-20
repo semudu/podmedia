@@ -168,6 +168,22 @@ def get_action_generator(action, target):
         import bazarr_archive
         return bazarr_archive.run_archive_subtitle_scan_gen(force=True)
 
+    elif action == 'watched-cleanup':
+        import media_watcher
+        return media_watcher.run_watched_cleanup_gen()
+
+    elif action == 'watchlist-sync':
+        import media_watcher
+        return media_watcher.run_watchlist_sync_gen()
+
+    elif action == 'music-cleanup':
+        import media_watcher
+        return media_watcher.run_music_cleanup_gen()
+
+    elif action == 'music-discovery':
+        import media_watcher
+        return media_watcher.run_music_discovery_gen()
+
     else:
         def empty_gen():
             yield "Invalid action.\n"
@@ -640,10 +656,19 @@ class AppHandler(BaseHTTPRequestHandler):
             try:
                 import media_watcher
                 ok = media_watcher.sync_trakt_watchlist()
-                act = media_watcher.watcher_instance.watched_media_action if media_watcher.watcher_instance else "keep"
+                wi = media_watcher.watcher_instance
+                c_kwargs = (
+                    {
+                        "movie_mode": wi.watched_movie_action,
+                        "tv_mode": wi.watched_tv_action,
+                        "movie_keep_min_rating": wi.movie_keep_min_rating,
+                    }
+                    if wi
+                    else {}
+                )
                 threading.Thread(
                     target=media_watcher.cleanup_watched_media,
-                    args=(act,),
+                    kwargs=c_kwargs,
                     daemon=True,
                 ).start()
                 import radarr_sonarr_sync
@@ -687,6 +712,13 @@ class AppHandler(BaseHTTPRequestHandler):
             try:
                 import bazarr_archive
                 self.send_json({"status": "ok", **bazarr_archive.get_archive_status()})
+            except Exception as e:
+                self.send_json({"status": "error", "message": str(e)}, 500)
+
+        elif path == '/api/maintenance/status':
+            try:
+                import media_watcher
+                self.send_json({"status": "ok", **media_watcher.get_maintenance_status()})
             except Exception as e:
                 self.send_json({"status": "error", "message": str(e)}, 500)
 

@@ -181,19 +181,6 @@ h1, .hub-title, .panel-title, .storage-id, .modal-title, .wizard-title {
     gap: 7px;
 }
 
-.brand-ver {
-    font-family: 'JetBrains Mono', monospace;
-    font-size: 0.64rem;
-    font-weight: 600;
-    letter-spacing: 0.02em;
-    color: var(--accent);
-    background: var(--accent-soft);
-    border: 1px solid var(--accent-border);
-    padding: 2px 6px;
-    border-radius: 999px;
-    line-height: 1.2;
-}
-
 .nav-tabs {
     background: var(--bg-subtle);
     border: 1px solid var(--border);

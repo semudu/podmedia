@@ -27,6 +27,97 @@ def _plex_headers():
     tok = _get_plex_token()
     return {"X-Plex-Token": tok} if tok else {}
 
+_VALID_MOVIE_MODES = ("keep", "delete_after_rating", "delete_after_24h", "delete_immediate")
+_VALID_TV_MODES = ("keep", "delete_season_after_rating", "delete_episode_after_24h", "delete_episode_immediate")
+_VALID_TV_STRATEGIES = ("all", "first_season", "first_season_progressive", "pilot_progressive")
+_LEGACY_TO_TV_MODE = {
+    "keep": "keep",
+    "delete_after_rating": "delete_season_after_rating",
+    "delete_after_24h": "delete_episode_after_24h",
+    "delete_immediate": "delete_episode_immediate",
+}
+
+
+def _read_automation_cfg():
+    import configparser
+    cfg = configparser.ConfigParser()
+    cfg_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config.properties")
+    if os.path.exists(cfg_path):
+        try:
+            cfg.read(cfg_path, encoding="utf-8")
+        except Exception:
+            pass
+    return cfg
+
+
+def _map_legacy_tv_mode(legacy_mode):
+    return _LEGACY_TO_TV_MODE.get(str(legacy_mode or "keep").strip(), "keep")
+
+
+def _read_watched_media_action():
+    """Reads configured watched_media_action (or watched_movie_action) from config.properties."""
+    try:
+        cfg = _read_automation_cfg()
+        act = (
+            cfg.get("automation", "watched_movie_action", fallback="").strip()
+            or cfg.get("automation", "watched_media_action", fallback="keep").strip()
+        )
+        if act in _VALID_MOVIE_MODES:
+            return act
+    except Exception:
+        pass
+    return "keep"
+
+
+def _read_watched_movie_action():
+    return _read_watched_media_action()
+
+
+def _read_movie_keep_min_rating():
+    try:
+        cfg = _read_automation_cfg()
+        raw = int(cfg.get("automation", "movie_keep_min_rating", fallback="10").strip() or 10)
+        if raw in (0, 8, 9, 10):
+            return raw
+    except Exception:
+        pass
+    return 10
+
+
+def _read_watched_tv_action():
+    try:
+        cfg = _read_automation_cfg()
+        act = cfg.get("automation", "watched_tv_action", fallback="").strip()
+        if act in _VALID_TV_MODES:
+            return act
+        legacy = cfg.get("automation", "watched_media_action", fallback="keep").strip()
+        return _map_legacy_tv_mode(legacy)
+    except Exception:
+        pass
+    return "keep"
+
+
+def _read_tv_download_strategy():
+    try:
+        cfg = _read_automation_cfg()
+        st = cfg.get("automation", "tv_download_strategy", fallback="first_season_progressive").strip()
+        if st in _VALID_TV_STRATEGIES:
+            return st
+    except Exception:
+        pass
+    return "first_season_progressive"
+
+
+def _read_tv_prefetch_buffer():
+    try:
+        cfg = _read_automation_cfg()
+        val = int(cfg.get("automation", "tv_prefetch_buffer", fallback="3").strip() or 3)
+        return max(1, min(10, val))
+    except Exception:
+        pass
+    return 3
+
+
 class MediaWatcher(threading.Thread):
     def __init__(self, media_dir, poll_interval=3, quiet_seconds=6):
         super().__init__(daemon=True)
@@ -39,8 +130,14 @@ class MediaWatcher(threading.Thread):
         self.last_import_list_sync = 0
         self.last_music_cleanup = 0
         self.last_bazarr_archive_check = 0
+        self.last_plex_sub_sync = 0
         self.import_list_sync_interval = self._load_sync_interval()
-        self.watched_media_action = self._load_watched_action()
+        self.watched_media_action = _read_watched_media_action()
+        self.watched_movie_action = _read_watched_movie_action()
+        self.movie_keep_min_rating = _read_movie_keep_min_rating()
+        self.watched_tv_action = _read_watched_tv_action()
+        self.tv_download_strategy = _read_tv_download_strategy()
+        self.tv_prefetch_buffer = _read_tv_prefetch_buffer()
         self.delete_disliked_music = self._load_bool_automation("delete_disliked_music", True)
         self.sync_music_ratings = self._load_bool_automation("sync_music_ratings", True)
         self.music_discovery_schedule = self._load_str_automation("music_discovery_schedule", "weekly")
@@ -66,18 +163,7 @@ class MediaWatcher(threading.Thread):
         return 300
 
     def _load_watched_action(self):
-        try:
-            import configparser
-            cfg = configparser.ConfigParser()
-            cfg_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config.properties")
-            if os.path.exists(cfg_path):
-                cfg.read(cfg_path, encoding="utf-8")
-                act = cfg.get("automation", "watched_media_action", fallback="keep").strip()
-                if act in ("keep", "delete_after_rating", "delete_after_24h", "delete_immediate"):
-                    return act
-        except Exception:
-            pass
-        return "keep"
+        return _read_watched_media_action()
 
     def _load_bool_automation(self, key, default=True):
         try:
@@ -297,7 +383,24 @@ class MediaWatcher(threading.Thread):
             if _cur_feats.get("enable_downloads", True) and (now_ts - self.last_import_list_sync >= self.import_list_sync_interval):
                 self.last_import_list_sync = now_ts
                 threading.Thread(target=sync_trakt_and_import_lists, daemon=True).start()
-                threading.Thread(target=cleanup_watched_media, args=(self.watched_media_action,), daemon=True).start()
+                threading.Thread(
+                    target=cleanup_watched_media,
+                    kwargs={
+                        "movie_mode": self.watched_movie_action,
+                        "tv_mode": self.watched_tv_action,
+                        "movie_keep_min_rating": self.movie_keep_min_rating,
+                    },
+                    daemon=True,
+                ).start()
+                if self.tv_download_strategy in ("first_season_progressive", "pilot_progressive"):
+                    threading.Thread(
+                        target=advance_tv_series_progress,
+                        kwargs={
+                            "strategy": self.tv_download_strategy,
+                            "prefetch_buffer": self.tv_prefetch_buffer,
+                        },
+                        daemon=True,
+                    ).start()
 
             # Periodic Music rating sync (Aurral + ListenBrainz), <2★ disliked cleanup & scheduled discovery downloads
             if _cur_feats.get("enable_music", True) and (now_ts - self.last_music_cleanup >= 60):
@@ -329,6 +432,21 @@ class MediaWatcher(threading.Thread):
                         threading.Thread(
                             target=bazarr_archive.run_scheduled_archive_scan,
                             kwargs={"force": False},
+                            daemon=True,
+                        ).start()
+                except Exception:
+                    pass
+
+            # Reconcile offline-downloaded or webhook-missed Bazarr subtitles into external Plex library
+            if _cur_feats.get("enable_bazarr") and _cur_feats.get("media_server", "plex") == "plex" and (now_ts - self.last_plex_sub_sync >= 300):
+                self.last_plex_sub_sync = now_ts
+                try:
+                    import podman_manager
+                    import bazarr_archive
+                    if podman_manager.get_container_mount_mode("media_center_plex") != "stub":
+                        threading.Thread(
+                            target=bazarr_archive.sync_new_subtitles_to_plex,
+                            kwargs={"full_audit": True},
                             daemon=True,
                         ).start()
                 except Exception:
@@ -396,8 +514,15 @@ class MediaWatcher(threading.Thread):
                         # Only empty trash for movies/series when external disk is actually mounted & online
                         try:
                             import podman_manager
-                            if podman_manager.get_plex_disk_mode() != 'stub':
+                            if podman_manager.get_container_mount_mode("media_center_plex") != "stub":
                                 schedule_plex_empty_trash(plex_cat, delay=8)
+                                if _cur_feats.get("enable_bazarr") and _cur_feats.get("media_server", "plex") == "plex":
+                                    import bazarr_archive
+                                    threading.Thread(
+                                        target=bazarr_archive.sync_new_subtitles_to_plex,
+                                        kwargs={"full_audit": True},
+                                        daemon=True,
+                                    ).start()
                         except Exception:
                             pass
 
@@ -479,6 +604,14 @@ def trigger_plex_full_scan_on_startup():
                         if resp.status == 200:
                             print("🚀 [Plex Startup] Triggered full library scan for all sections on Plex startup.")
                             schedule_plex_empty_trash('music', delay=10)
+                            try:
+                                import features as _feats_mod
+                                import bazarr_archive
+                                if _feats_mod.get_features().get("enable_bazarr"):
+                                    time.sleep(4)
+                                    bazarr_archive.sync_new_subtitles_to_plex(full_audit=True)
+                            except Exception:
+                                pass
                             return
             except Exception:
                 pass
@@ -558,10 +691,13 @@ def _push_item_to_radarr_or_sonarr(kind, obj):
             if not lookup_list:
                 return
             lookup = lookup_list[0]
+            strategy = _read_tv_download_strategy()
+            monitor_val = "all" if strategy == "all" else ("pilot" if strategy == "pilot_progressive" else "firstSeason")
             lookup["qualityProfileId"] = q_id
             lookup["rootFolderPath"] = root_path
             lookup["monitored"] = True
-            lookup["addOptions"] = {"searchForMissingEpisodes": True}
+            lookup["monitorNewItems"] = "all" if monitor_val == "all" else "none"
+            lookup["addOptions"] = {"monitor": monitor_val, "searchForMissingEpisodes": True}
             radarr_sonarr_sync._api_request("http://127.0.0.1:8989", api_key, "/api/v3/series", method="POST", payload=lookup, timeout=15)
             radarr_sonarr_sync.reconcile_arr_deletions()
             print(f"📺 [Trakt->Sonarr] Added & searching: {obj.get('title')} ({obj.get('year')})")
@@ -868,32 +1004,147 @@ def trigger_import_list_sync_on_startup(target='both'):
 
 
 _watched_cleanup_lock = threading.Lock()
+MAINTENANCE_STATE_FILE = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "run",
+    "maintenance_state.json",
+)
+_maintenance_state_lock = threading.Lock()
+
+
+def load_maintenance_state():
+    """Loads persisted last-run timestamps and summaries for maintenance tasks."""
+    with _maintenance_state_lock:
+        if os.path.exists(MAINTENANCE_STATE_FILE):
+            try:
+                import json
+                with open(MAINTENANCE_STATE_FILE, "r", encoding="utf-8") as fp:
+                    data = json.load(fp)
+                    if isinstance(data, dict):
+                        return data
+            except Exception:
+                pass
+        return {}
+
+
+def _save_maintenance_state(state):
+    with _maintenance_state_lock:
+        try:
+            import json
+            os.makedirs(os.path.dirname(MAINTENANCE_STATE_FILE), exist_ok=True)
+            with open(MAINTENANCE_STATE_FILE, "w", encoding="utf-8") as fp:
+                json.dump(state, fp, indent=2, ensure_ascii=False)
+        except Exception:
+            pass
+
+
+def record_maintenance_run(task_key, status, summary=""):
+    """Records a maintenance run timestamp, status, and human-readable summary."""
+    state = load_maintenance_state()
+    state[str(task_key)] = {
+        "last_run_ts": int(time.time()),
+        "last_status": str(status or "ok"),
+        "last_summary": str(summary or ""),
+    }
+    _save_maintenance_state(state)
+
+
+def get_maintenance_status():
+    """Returns consolidated non-secret status for the Maintenance & Cleanup UI panel."""
+    if watcher_instance:
+        movie_action = getattr(watcher_instance, "watched_movie_action", _read_watched_movie_action())
+        tv_action = getattr(watcher_instance, "watched_tv_action", _read_watched_tv_action())
+        keep_rating = getattr(watcher_instance, "movie_keep_min_rating", _read_movie_keep_min_rating())
+        tv_strategy = getattr(watcher_instance, "tv_download_strategy", _read_tv_download_strategy())
+        tv_buffer = getattr(watcher_instance, "tv_prefetch_buffer", _read_tv_prefetch_buffer())
+    else:
+        movie_action = _read_watched_movie_action()
+        tv_action = _read_watched_tv_action()
+        keep_rating = _read_movie_keep_min_rating()
+        tv_strategy = _read_tv_download_strategy()
+        tv_buffer = _read_tv_prefetch_buffer()
+
+    bz_status = {}
+    try:
+        import bazarr_archive
+        bz_status = bazarr_archive.get_archive_status()
+    except Exception:
+        bz_status = {}
+
+    excl_counts = {"movies": 0, "series": 0}
+    try:
+        import radarr_sonarr_sync
+        sync_state = radarr_sonarr_sync.load_media_sync_state() or {}
+        excl_counts = {
+            "movies": len(sync_state.get("excluded_movies") or {}),
+            "series": len(sync_state.get("excluded_series") or {}),
+        }
+    except Exception:
+        pass
+
+    return {
+        "watched_media_action": movie_action,
+        "watched_movie_action": movie_action,
+        "movie_keep_min_rating": keep_rating,
+        "watched_tv_action": tv_action,
+        "tv_download_strategy": tv_strategy,
+        "tv_prefetch_buffer": tv_buffer,
+        "bazarr_archive": bz_status,
+        "exclusions": excl_counts,
+        "last_runs": load_maintenance_state(),
+    }
+
+
+def _empty_cleanup_summary(mode, status="ok", reason="", movie_mode=None, tv_mode=None, keep_rating=10):
+    return {
+        "status": status,
+        "reason": reason,
+        "mode": mode,
+        "movie_mode": movie_mode or mode,
+        "tv_mode": tv_mode or _map_legacy_tv_mode(mode),
+        "movie_keep_min_rating": int(keep_rating),
+        "movies_deleted": 0,
+        "movies_protected": 0,
+        "movies_excluded": 0,
+        "episodes_deleted": 0,
+        "seasons_unmonitored": 0,
+        "shows_excluded": 0,
+        "synced_pending_next_cycle": 0,
+        "items": [],
+    }
 
 
 def _parse_iso_ts(iso_str):
     if not iso_str:
         return 0
     try:
-        from datetime import datetime
-        return int(datetime.fromisoformat(str(iso_str).replace("Z", "+00:00")).timestamp())
+        from datetime import datetime, timezone
+        dt = datetime.fromisoformat(str(iso_str).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return int(dt.timestamp())
     except Exception:
         return 0
 
 
-def _cleanup_watched_jellyfin(mode, delete_files, min_age, stub_mode):
+def _cleanup_watched_jellyfin(mode, delete_files, min_age, stub_mode, summary=None, movie_keep_min_rating=10):
     """Manages watched/favorited movies for Jellyfin users and mirrors cleanup/exclusion into Radarr."""
+    if summary is None:
+        summary = _empty_cleanup_summary(mode, movie_mode=mode, keep_rating=movie_keep_min_rating)
     try:
         from providers import JellyfinProvider
         import radarr_sonarr_sync
 
         prov = JellyfinProvider()
         if not prov.get_api_key() or not prov.is_online():
-            return
+            summary["status"] = "skipped"
+            summary["reason"] = "jellyfin_offline"
+            return summary
 
         active_ids = prov.get_active_session_ids()
         movies = prov.get_watched_movies()
         if not movies:
-            return
+            return summary
 
         now_ts = time.time()
         radarr_key = radarr_sonarr_sync._get_api_key(os.path.join(radarr_sonarr_sync.RADARR_DIR, "config.xml"))
@@ -913,7 +1164,8 @@ def _cleanup_watched_jellyfin(mode, delete_files, min_age, stub_mode):
             tmdb_id = item.get("tmdb_id")
             imdb_id = item.get("imdb_id")
             watched = (item.get("view_count") or 0) > 0
-            is_fav = bool(item.get("rating"))
+            eff_rating = float(item.get("rating") or 0)
+            is_fav = eff_rating > 0
             if not watched and not (mode == "delete_after_rating" and is_fav):
                 continue
             if mode == "delete_after_rating" and not is_fav:
@@ -934,6 +1186,7 @@ def _cleanup_watched_jellyfin(mode, delete_files, min_age, stub_mode):
                     reason=f"jellyfin_watched_{mode}",
                     cancel_queue=delete_files,
                 )
+                summary["movies_excluded"] += 1
             if not delete_files:
                 continue
             if radarr_online and radarr_movies is not None and tmdb_id:
@@ -949,10 +1202,18 @@ def _cleanup_watched_jellyfin(mode, delete_files, min_age, stub_mode):
                                 radarr_sonarr_sync._api_request("http://127.0.0.1:7878", radarr_key, f"/api/v3/movie/{rm['id']}", method="PUT", payload=rm, timeout=6)
                             except Exception:
                                 pass
+                        if movie_keep_min_rating > 0 and eff_rating >= float(movie_keep_min_rating):
+                            if mf_id:
+                                summary["movies_protected"] += 1
+                                summary["items"].append(f"Protected movie: {item.get('title', '')}")
+                                print(f"⭐ [WatchedCleanup] Protected favorite Jellyfin movie ({eff_rating}/10 >= {movie_keep_min_rating}): {item.get('title')}")
+                            break
                         if mf_id:
                             try:
                                 radarr_sonarr_sync._api_request("http://127.0.0.1:7878", radarr_key, f"/api/v3/moviefile/{mf_id}", method="DELETE", timeout=8)
                                 cleaned_any = True
+                                summary["movies_deleted"] += 1
+                                summary["items"].append(f"Movie: {item.get('title', '')}")
                                 print(f"🧹 [WatchedCleanup] Jellyfin deleted & excluded watched movie: {item.get('title')}")
                             except Exception:
                                 pass
@@ -960,23 +1221,196 @@ def _cleanup_watched_jellyfin(mode, delete_files, min_age, stub_mode):
 
         if cleaned_any and not stub_mode:
             prov.empty_trash("movies")
+    except Exception as exc:
+        summary["status"] = "error"
+        summary["reason"] = str(exc)
+    return summary
+
+
+def _trakt_post_json(url, headers, payload, timeout=8):
+    """Sends a JSON POST request to Trakt and returns True on HTTP 200/201/204."""
+    import json
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.status in (200, 201, 204)
+
+
+def _sync_plex_trakt_tv_season(
+    s_num,
+    s_eps,
+    season_rk,
+    show_rk,
+    plex_headers,
+    trakt_headers,
+    show_ids,
+    plex_season_rating,
+    trakt_season_rating,
+    plex_show_rating,
+    trakt_show_rating,
+    used_show_rating,
+    is_ep_watched_trakt_fn,
+    delete_files,
+    now_ts,
+    show_sync_state,
+):
+    """Synchronizes episode watched status plus season/show ratings two-way between Plex and Trakt.
+    Returns (ok, synced_to_plex_now)."""
+    from datetime import datetime, timezone
+
+    # 1. Push Plex -> Trakt before deleting any file
+    if trakt_headers and show_ids:
+        plex_only_eps = []
+        for pep in s_eps:
+            e_num = pep.get("index")
+            if e_num is not None and int(pep.get("viewCount") or 0) > 0 and not is_ep_watched_trakt_fn(s_num, int(e_num)):
+                w_ts = int(pep.get("lastViewedAt") or now_ts)
+                plex_only_eps.append({
+                    "number": int(e_num),
+                    "watched_at": datetime.fromtimestamp(w_ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                })
+        if plex_only_eps:
+            try:
+                ok_h = _trakt_post_json(
+                    "https://api.trakt.tv/sync/history",
+                    trakt_headers,
+                    {"shows": [{"ids": show_ids, "seasons": [{"number": int(s_num), "episodes": plex_only_eps}]}]},
+                )
+                if not ok_h and delete_files:
+                    return False, False
+            except Exception:
+                if delete_files:
+                    return False, False
+
+        if plex_season_rating and not trakt_season_rating:
+            try:
+                score_int = max(1, min(10, int(round(float(plex_season_rating)))))
+                ok_sr = _trakt_post_json(
+                    "https://api.trakt.tv/sync/ratings",
+                    trakt_headers,
+                    {"shows": [{"ids": show_ids, "seasons": [{"number": int(s_num), "rating": score_int}]}]},
+                )
+                if not ok_sr and delete_files:
+                    return False, False
+            except Exception:
+                if delete_files:
+                    return False, False
+
+        if used_show_rating and plex_show_rating and not trakt_show_rating and not show_sync_state.get("show_pushed"):
+            try:
+                score_int = max(1, min(10, int(round(float(plex_show_rating)))))
+                ok_shr = _trakt_post_json(
+                    "https://api.trakt.tv/sync/ratings",
+                    trakt_headers,
+                    {"shows": [{"ids": show_ids, "rating": score_int}]},
+                )
+                if not ok_shr and delete_files:
+                    return False, False
+                show_sync_state["show_pushed"] = True
+            except Exception:
+                if delete_files:
+                    return False, False
+
+    # 2. Pull Trakt -> Plex
+    synced_to_plex_now = False
+    for pep in s_eps:
+        ep_rk = str(pep.get("ratingKey") or "")
+        e_num = pep.get("index")
+        if ep_rk and e_num is not None and int(pep.get("viewCount") or 0) <= 0 and is_ep_watched_trakt_fn(s_num, int(e_num)):
+            try:
+                sc_req = urllib.request.Request(
+                    f"http://127.0.0.1:32400/:/scrobble?identifier=com.plexapp.plugins.library&key={ep_rk}",
+                    headers=plex_headers,
+                    method="GET",
+                )
+                urllib.request.urlopen(sc_req, timeout=5).close()
+                synced_to_plex_now = True
+            except Exception:
+                if delete_files:
+                    return False, synced_to_plex_now
+
+    if trakt_season_rating and not plex_season_rating and season_rk:
+        try:
+            pr_req = urllib.request.Request(
+                f"http://127.0.0.1:32400/:/rate?identifier=com.plexapp.plugins.library&key={season_rk}&rating={trakt_season_rating}",
+                headers=plex_headers,
+                method="PUT",
+            )
+            urllib.request.urlopen(pr_req, timeout=5).close()
+            synced_to_plex_now = True
+        except Exception:
+            if delete_files:
+                return False, synced_to_plex_now
+
+    if used_show_rating and trakt_show_rating and not plex_show_rating and show_rk and not show_sync_state.get("show_pulled"):
+        try:
+            shr_req = urllib.request.Request(
+                f"http://127.0.0.1:32400/:/rate?identifier=com.plexapp.plugins.library&key={show_rk}&rating={trakt_show_rating}",
+                headers=plex_headers,
+                method="PUT",
+            )
+            urllib.request.urlopen(shr_req, timeout=5).close()
+            synced_to_plex_now = True
+            show_sync_state["show_pulled"] = True
+        except Exception:
+            if delete_files:
+                return False, synced_to_plex_now
+
+    return True, synced_to_plex_now
+
+
+def _mode_min_age(action_mode, ignore_min_age):
+    if ignore_min_age:
+        return 0
+    if action_mode in ("delete_after_24h", "delete_episode_after_24h"):
+        return 86400
+    if action_mode in ("keep", "delete_after_rating", "delete_season_after_rating"):
+        return 60
+    return 600
+
+
+def cleanup_watched_media(
+    mode=None,
+    ignore_min_age=False,
+    movie_mode=None,
+    tv_mode=None,
+    movie_keep_min_rating=None,
+):
+    """Manages watched/rated movies (Radarr) and TV shows/seasons (Sonarr) across Plex & Trakt (or Jellyfin)
+    with independent movie vs TV cleanup policies and favorite-movie rating protection."""
+    if mode is not None:
+        eff_movie_mode = movie_mode or str(mode).strip()
+        eff_tv_mode = tv_mode or _map_legacy_tv_mode(mode)
+    else:
+        eff_movie_mode = movie_mode or _read_watched_movie_action()
+        eff_tv_mode = tv_mode or _read_watched_tv_action()
+
+    if eff_movie_mode not in _VALID_MOVIE_MODES:
+        eff_movie_mode = "keep"
+    if eff_tv_mode not in _VALID_TV_MODES:
+        eff_tv_mode = "keep"
+
+    try:
+        eff_keep_min_rating = int(float(movie_keep_min_rating)) if movie_keep_min_rating is not None else _read_movie_keep_min_rating()
     except Exception:
-        pass
+        eff_keep_min_rating = _read_movie_keep_min_rating()
+    if eff_keep_min_rating not in (0, 8, 9, 10):
+        eff_keep_min_rating = 10
 
-
-def cleanup_watched_media(mode="keep"):
-    """Manages watched/rated movies (Radarr) and TV shows (Sonarr) across Plex & Trakt (or Jellyfin):
-    - 'keep': keeps media files on disk, but removes watched items from Plex & Trakt Watchlists
-      and adds Import Exclusions so if manually deleted later they NEVER re-download.
-    - 'delete_after_rating': after watching/rating on Plex, Jellyfin, or Trakt (two-way synced first),
-      removes from Watchlists, adds Import Exclusion, unmonitors, and deletes media file(s).
-    - 'delete_after_24h': deletes 24 hours after watching.
-    - 'delete_immediate': deletes ~10 minutes after watching.
-    Always skips anything currently being streamed and skips external-disk files when running in music-only stub mode."""
-    if mode not in ("keep", "delete_after_rating", "delete_after_24h", "delete_immediate"):
-        return
+    summary = _empty_cleanup_summary(
+        eff_movie_mode,
+        movie_mode=eff_movie_mode,
+        tv_mode=eff_tv_mode,
+        keep_rating=eff_keep_min_rating,
+    )
     if not _watched_cleanup_lock.acquire(blocking=False):
-        return
+        summary["status"] = "busy"
+        summary["reason"] = "already_running"
+        return summary
     try:
         import json
         from datetime import datetime, timezone
@@ -985,16 +1419,37 @@ def cleanup_watched_media(mode="keep"):
         import features
 
         plex_stub_mode = (podman_manager.get_plex_disk_mode() == "stub")
-        min_age = 86400 if mode == "delete_after_24h" else (60 if mode in ("keep", "delete_after_rating") else 600)
-        delete_files = mode in ("delete_after_rating", "delete_after_24h", "delete_immediate")
+        radarr_stub_mode = plex_stub_mode or (podman_manager.get_container_mount_mode("media_center_radarr") == "stub")
+        sonarr_stub_mode = plex_stub_mode or (podman_manager.get_container_mount_mode("media_center_sonarr") == "stub")
+
+        movie_delete_files = eff_movie_mode in ("delete_after_rating", "delete_after_24h", "delete_immediate")
+        movie_min_age = _mode_min_age(eff_movie_mode, ignore_min_age)
+        tv_delete_files = eff_tv_mode in ("delete_season_after_rating", "delete_episode_after_24h", "delete_episode_immediate")
+        tv_min_age = _mode_min_age(eff_tv_mode, ignore_min_age)
+        any_delete_files = movie_delete_files or tv_delete_files
 
         if features.get_features().get("media_server") == "jellyfin":
-            _cleanup_watched_jellyfin(mode, delete_files, min_age, plex_stub_mode)
-            return
+            _cleanup_watched_jellyfin(
+                eff_movie_mode,
+                movie_delete_files,
+                movie_min_age,
+                radarr_stub_mode,
+                summary=summary,
+                movie_keep_min_rating=eff_keep_min_rating,
+            )
+            if ignore_min_age or summary["movies_deleted"] or summary["movies_protected"] or summary["movies_excluded"]:
+                record_maintenance_run(
+                    "watched_cleanup",
+                    summary["status"],
+                    f"Film: -{summary['movies_deleted']} (korunan {summary['movies_protected']}, dışlama +{summary['movies_excluded']})",
+                )
+            return summary
 
         plex_token = _get_plex_token()
         if not plex_token:
-            return
+            summary["status"] = "skipped"
+            summary["reason"] = "plex_token_missing"
+            return summary
         headers = {"X-Plex-Token": plex_token, "Accept": "application/json"}
         now_ts = time.time()
 
@@ -1009,7 +1464,9 @@ def cleanup_watched_media(mode="keep"):
                         if m.get(kname):
                             active_keys.add(str(m[kname]))
         except Exception:
-            return  # Plex offline -> skip safely
+            summary["status"] = "skipped"
+            summary["reason"] = "plex_offline"
+            return summary
 
         # Load Trakt credentials if available
         trakt_headers = radarr_sonarr_sync._get_trakt_headers()
@@ -1020,6 +1477,10 @@ def cleanup_watched_media(mode="keep"):
         trakt_ratings_imdb = {}
         trakt_show_ratings_tvdb = {}
         trakt_show_ratings_imdb = {}
+        trakt_season_ratings_tvdb = {}
+        trakt_season_ratings_imdb = {}
+        trakt_watched_eps_tvdb = {}
+        trakt_watched_eps_imdb = {}
         if trakt_headers:
             try:
                 tw_req = urllib.request.Request("https://api.trakt.tv/sync/watched/movies", headers=trakt_headers)
@@ -1057,9 +1518,47 @@ def cleanup_watched_media(mode="keep"):
                                 trakt_show_ratings_tvdb[int(s_ids["tvdb"])] = pair
                             if s_ids.get("imdb"):
                                 trakt_show_ratings_imdb[str(s_ids["imdb"])] = pair
+
+                trss_req = urllib.request.Request("https://api.trakt.tv/sync/ratings/seasons", headers=trakt_headers)
+                with urllib.request.urlopen(trss_req, timeout=8) as trss_resp:
+                    for entry in json.loads(trss_resp.read().decode("utf-8")) or []:
+                        r_score = entry.get("rating")
+                        r_ts = _parse_iso_ts(entry.get("rated_at"))
+                        s_num = (entry.get("season") or {}).get("number")
+                        s_ids = (entry.get("show") or {}).get("ids") or {}
+                        if r_score and s_num is not None:
+                            pair = (int(r_score), r_ts)
+                            sn_int = int(s_num)
+                            if s_ids.get("tvdb"):
+                                trakt_season_ratings_tvdb[(int(s_ids["tvdb"]), sn_int)] = pair
+                            if s_ids.get("imdb"):
+                                trakt_season_ratings_imdb[(str(s_ids["imdb"]), sn_int)] = pair
+
+                tws_req = urllib.request.Request("https://api.trakt.tv/sync/watched/shows", headers=trakt_headers)
+                with urllib.request.urlopen(tws_req, timeout=8) as tws_resp:
+                    for entry in json.loads(tws_resp.read().decode("utf-8")) or []:
+                        s_ids = (entry.get("show") or {}).get("ids") or {}
+                        s_tvdb = int(s_ids["tvdb"]) if s_ids.get("tvdb") else None
+                        s_imdb = str(s_ids["imdb"]) if s_ids.get("imdb") else None
+                        for se in entry.get("seasons") or []:
+                            sn = se.get("number")
+                            if sn is None:
+                                continue
+                            sn_int = int(sn)
+                            for ep in se.get("episodes") or []:
+                                en = ep.get("number")
+                                if en is None:
+                                    continue
+                                ew_ts = _parse_iso_ts(ep.get("last_watched_at") or entry.get("last_watched_at"))
+                                if s_tvdb:
+                                    trakt_watched_eps_tvdb[(s_tvdb, sn_int, int(en))] = ew_ts
+                                if s_imdb:
+                                    trakt_watched_eps_imdb[(s_imdb, sn_int, int(en))] = ew_ts
             except Exception:
-                if delete_files:
-                    return  # Trakt configured but unreachable -> skip file deletion safely
+                if any_delete_files:
+                    summary["status"] = "skipped"
+                    summary["reason"] = "trakt_unreachable"
+                    return summary  # Trakt configured but unreachable -> skip file deletion safely
 
         # 2. Fetch Plex library sections
         sec_req = urllib.request.Request("http://127.0.0.1:32400/library/sections", headers=headers)
@@ -1122,7 +1621,7 @@ def cleanup_watched_media(mode="keep"):
                             imdb_id = gid.replace("imdb://", "")
 
                     # In 'keep' mode, if already excluded as watched, skip in O(1) without extra API calls
-                    if not delete_files and tmdb_id and radarr_sonarr_sync.is_media_excluded("movie", tmdb_id=tmdb_id, imdb_id=imdb_id):
+                    if not movie_delete_files and tmdb_id and radarr_sonarr_sync.is_media_excluded("movie", tmdb_id=tmdb_id, imdb_id=imdb_id):
                         continue
 
                     trakt_watched_ts = trakt_watched_tmdb.get(tmdb_id) or trakt_watched_imdb.get(imdb_id) or 0
@@ -1133,23 +1632,23 @@ def cleanup_watched_media(mode="keep"):
                     plex_watched = view_count > 0
                     trakt_watched = trakt_watched_ts > 0
 
-                    plex_eligible = plex_watched and (now_ts - max(last_viewed, last_rated)) >= min_age
+                    plex_eligible = plex_watched and (now_ts - max(last_viewed, last_rated)) >= movie_min_age
                     trakt_watched_eligible = (
                         trakt_watched
                         and trakt_watched_ts >= (added_at - 86400)
-                        and (now_ts - trakt_watched_ts) >= min_age
+                        and (now_ts - trakt_watched_ts) >= movie_min_age
                     )
                     trakt_rated_eligible = (
-                        mode == "delete_after_rating"
+                        eff_movie_mode == "delete_after_rating"
                         and bool(trakt_rating)
                         and trakt_rated_ts >= (added_at - 86400)
-                        and (now_ts - trakt_rated_ts) >= min_age
+                        and (now_ts - trakt_rated_ts) >= movie_min_age
                     )
 
                     if not (plex_eligible or trakt_watched_eligible or trakt_rated_eligible):
                         continue
 
-                    if delete_files and trakt_headers and not (tmdb_id or imdb_id):
+                    if movie_delete_files and trakt_headers and not (tmdb_id or imdb_id):
                         continue
 
                     ids_obj = {}
@@ -1158,7 +1657,7 @@ def cleanup_watched_media(mode="keep"):
                     if imdb_id:
                         ids_obj["imdb"] = imdb_id
 
-                    if mode == "delete_after_rating" and not plex_rating and not trakt_rating:
+                    if eff_movie_mode == "delete_after_rating" and not plex_rating and not trakt_rating:
                         continue
 
                     # Two-way sync BEFORE Watchlist removal / file deletion
@@ -1166,33 +1665,19 @@ def cleanup_watched_media(mode="keep"):
                         if plex_watched and not trakt_watched:
                             try:
                                 w_iso = datetime.fromtimestamp(last_viewed or now_ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-                                tr_hist = urllib.request.Request(
-                                    "https://api.trakt.tv/sync/history",
-                                    data=json.dumps({"movies": [{"watched_at": w_iso, "ids": ids_obj}]}).encode("utf-8"),
-                                    headers=trakt_headers,
-                                    method="POST",
-                                )
-                                with urllib.request.urlopen(tr_hist, timeout=8) as h_resp:
-                                    if h_resp.status not in (200, 201) and delete_files:
-                                        continue
+                                if not _trakt_post_json("https://api.trakt.tv/sync/history", trakt_headers, {"movies": [{"watched_at": w_iso, "ids": ids_obj}]}) and movie_delete_files:
+                                    continue
                             except Exception:
-                                if delete_files:
+                                if movie_delete_files:
                                     continue
 
                         if plex_rating and not trakt_rating:
                             try:
                                 score_int = max(1, min(10, int(round(float(plex_rating)))))
-                                tr_rate = urllib.request.Request(
-                                    "https://api.trakt.tv/sync/ratings",
-                                    data=json.dumps({"movies": [{"rating": score_int, "ids": ids_obj}]}).encode("utf-8"),
-                                    headers=trakt_headers,
-                                    method="POST",
-                                )
-                                with urllib.request.urlopen(tr_rate, timeout=8) as r_resp:
-                                    if r_resp.status not in (200, 201) and delete_files:
-                                        continue
+                                if not _trakt_post_json("https://api.trakt.tv/sync/ratings", trakt_headers, {"movies": [{"rating": score_int, "ids": ids_obj}]}) and movie_delete_files:
+                                    continue
                             except Exception:
-                                if delete_files:
+                                if movie_delete_files:
                                     continue
 
                     synced_to_plex_now = False
@@ -1206,7 +1691,7 @@ def cleanup_watched_media(mode="keep"):
                             urllib.request.urlopen(sc_req, timeout=5).close()
                             synced_to_plex_now = True
                         except Exception:
-                            if delete_files:
+                            if movie_delete_files:
                                 continue
 
                     if trakt_rating and not plex_rating:
@@ -1219,11 +1704,15 @@ def cleanup_watched_media(mode="keep"):
                             urllib.request.urlopen(pr_req, timeout=5).close()
                             synced_to_plex_now = True
                         except Exception:
-                            if delete_files:
+                            if movie_delete_files:
                                 continue
 
-                    if delete_files and synced_to_plex_now:
-                        continue  # Wait 1 cycle before deleting file so Plex persists watched+rating
+                    if movie_delete_files and synced_to_plex_now:
+                        if ignore_min_age:
+                            time.sleep(0.5)
+                        else:
+                            summary["synced_pending_next_cycle"] += 1
+                            continue  # Wait 1 cycle before deleting file so Plex persists watched+rating
 
                     # Always remove watched movie from BOTH Watchlists & add Radarr Import Exclusion
                     if tmdb_id:
@@ -1234,23 +1723,26 @@ def cleanup_watched_media(mode="keep"):
                             plex_guid=plex_guid,
                             title=item.get("title", ""),
                             year=item.get("year", 0),
-                            reason=f"watched_{mode}",
-                            cancel_queue=delete_files,
+                            reason=f"watched_{eff_movie_mode}",
+                            cancel_queue=movie_delete_files,
                         )
+                        summary["movies_excluded"] += 1
                     else:
                         radarr_sonarr_sync.remove_from_watchlists(
                             "movie", imdb_id=imdb_id, plex_guid=plex_guid, title=item.get("title", ""), year=item.get("year")
                         )
 
-                    if not delete_files:
+                    if not movie_delete_files:
                         continue  # 'keep' mode: file stays safely on disk, Watchlist + Exclusion are now clean!
 
-                    # Delete file & unmonitor via Radarr (skip external-disk files if Plex/Radarr is in stub mode)
+                    eff_movie_rating = max(float(plex_rating or 0), float(trakt_rating or 0))
+
+                    # Delete file & unmonitor via Radarr (unless protected favorite or stub mount)
                     if radarr_online and radarr_movies is not None and tmdb_id:
                         for rm in radarr_movies:
                             if rm.get("tmdbId") == tmdb_id:
                                 rm_path = str(rm.get("path") or "")
-                                if plex_stub_mode and rm_path.startswith("/movies_external/"):
+                                if radarr_stub_mode and rm_path.startswith("/movies_external/"):
                                     break
                                 mf_id = (rm.get("movieFile") or {}).get("id") or rm.get("movieFileId")
                                 if rm.get("monitored"):
@@ -1259,10 +1751,18 @@ def cleanup_watched_media(mode="keep"):
                                         radarr_sonarr_sync._api_request("http://127.0.0.1:7878", radarr_key, f"/api/v3/movie/{rm['id']}", method="PUT", payload=rm, timeout=6)
                                     except Exception:
                                         pass
+                                if eff_keep_min_rating > 0 and eff_movie_rating >= float(eff_keep_min_rating):
+                                    if mf_id:
+                                        summary["movies_protected"] += 1
+                                        summary["items"].append(f"Protected movie: {item.get('title', '')}")
+                                        print(f"⭐ [WatchedCleanup] Protected favorite movie ({eff_movie_rating}/10 >= {eff_keep_min_rating}): {item.get('title')}")
+                                    break
                                 if mf_id:
                                     try:
                                         radarr_sonarr_sync._api_request("http://127.0.0.1:7878", radarr_key, f"/api/v3/moviefile/{mf_id}", method="DELETE", timeout=8)
                                         cleaned_any_movie = True
+                                        summary["movies_deleted"] += 1
+                                        summary["items"].append(f"Movie: {item.get('title', '')}")
                                         print(f"🧹 [WatchedCleanup] Deleted watched movie file, unmonitored & excluded: {item.get('title')}")
                                     except Exception as e:
                                         print(f"⚠️ [WatchedCleanup] Could not delete {item.get('title')}: {e}")
@@ -1276,7 +1776,7 @@ def cleanup_watched_media(mode="keep"):
                         pass
 
             # =========================================================
-            # TV SHOWS (Sonarr + Plex + Trakt)
+            # TV SHOWS & SEASONS (Sonarr + Plex + Trakt)
             # =========================================================
             elif sec_type in ("show", "series"):
                 cleaned_any_show = False
@@ -1285,6 +1785,7 @@ def cleanup_watched_media(mode="keep"):
                     shows = json.loads(sresp.read().decode("utf-8")).get("MediaContainer", {}).get("Metadata", []) or []
 
                 sonarr_by_tvdb = {int(s["tvdbId"]): s for s in (sonarr_series or []) if s.get("tvdbId")}
+                sonarr_by_imdb = {str(s["imdbId"]): s for s in (sonarr_series or []) if s.get("imdbId")}
 
                 for show in shows:
                     show_rk = str(show.get("ratingKey", ""))
@@ -1293,6 +1794,7 @@ def cleanup_watched_media(mode="keep"):
 
                     tvdb_id = None
                     imdb_id = None
+                    tmdb_show_id = None
                     plex_guid = str(show.get("guid") or "").rsplit("/", 1)[-1]
                     for g in show.get("Guid") or []:
                         gid = g.get("id", "")
@@ -1303,67 +1805,289 @@ def cleanup_watched_media(mode="keep"):
                                 pass
                         elif gid.startswith("imdb://"):
                             imdb_id = gid.replace("imdb://", "")
+                        elif gid.startswith("tmdb://"):
+                            try:
+                                tmdb_show_id = int(gid.replace("tmdb://", ""))
+                            except Exception:
+                                pass
 
-                    leaf_count = int(show.get("leafCount") or 0)
-                    viewed_leaf_count = int(show.get("viewedLeafCount") or 0)
-                    all_present_watched = leaf_count > 0 and viewed_leaf_count >= leaf_count
+                    show_ids = {}
+                    if tvdb_id:
+                        show_ids["tvdb"] = tvdb_id
+                    if imdb_id:
+                        show_ids["imdb"] = imdb_id
+                    if tmdb_show_id:
+                        show_ids["tmdb"] = tmdb_show_id
 
-                    s_obj = sonarr_by_tvdb.get(tvdb_id) if tvdb_id else None
+                    s_obj = (sonarr_by_tvdb.get(tvdb_id) if tvdb_id else None) or (sonarr_by_imdb.get(imdb_id) if imdb_id else None)
                     series_ended = bool(s_obj and str(s_obj.get("status") or "").lower() == "ended")
 
                     plex_show_rating = show.get("userRating")
-                    trakt_s_pair = trakt_show_ratings_tvdb.get(tvdb_id) or trakt_show_ratings_imdb.get(imdb_id)
+                    plex_show_rated_ts = int(show.get("lastRatedAt") or 0)
+                    trakt_s_pair = (trakt_show_ratings_tvdb.get(tvdb_id) if tvdb_id else None) or (trakt_show_ratings_imdb.get(imdb_id) if imdb_id else None)
                     trakt_show_rating = trakt_s_pair[0] if trakt_s_pair else None
+                    trakt_show_rated_ts = trakt_s_pair[1] if trakt_s_pair else 0
 
-                    # 1) Whole-show Watchlist & Exclusion hygiene when completed & ended (or rated in delete_after_rating)
-                    if all_present_watched and (series_ended or (mode == "delete_after_rating" and (plex_show_rating or trakt_show_rating))):
-                        if tvdb_id and not radarr_sonarr_sync.is_media_excluded("show", tvdb_id=tvdb_id, imdb_id=imdb_id):
-                            if series_ended:
-                                radarr_sonarr_sync.exclude_and_purge_media(
-                                    "show",
-                                    tvdb_id=tvdb_id,
-                                    imdb_id=imdb_id,
-                                    plex_guid=plex_guid,
-                                    title=show.get("title", ""),
-                                    year=show.get("year", 0),
-                                    reason=f"watched_{mode}",
-                                    cancel_queue=False,
-                                )
+                    # Fetch Plex seasons & episodes
+                    seasons_by_num = {}
+                    try:
+                        se_req = urllib.request.Request(f"http://127.0.0.1:32400/library/metadata/{show_rk}/children", headers=headers)
+                        with urllib.request.urlopen(se_req, timeout=8) as se_resp:
+                            for s_item in json.loads(se_resp.read().decode("utf-8")).get("MediaContainer", {}).get("Metadata", []) or []:
+                                sn = s_item.get("index")
+                                if sn is not None and int(sn) > 0:
+                                    seasons_by_num[int(sn)] = s_item
+                    except Exception:
+                        seasons_by_num = {}
 
-                    if not delete_files or not sonarr_online or not s_obj:
-                        continue
-                    s_path_str = str(s_obj.get("path") or "")
-                    if plex_stub_mode and (s_path_str.startswith("/tv_external/") or s_path_str.startswith("/series_external/")):
-                        continue
-
-                    if mode == "delete_after_rating" and not (plex_show_rating or trakt_show_rating):
-                        continue
-
-                    # 2) Episode-level cleanup in Sonarr for watched episodes exceeding min_age
-                    if viewed_leaf_count <= 0:
-                        continue
+                    plex_eps = []
                     try:
                         ep_req = urllib.request.Request(f"http://127.0.0.1:32400/library/metadata/{show_rk}/allLeaves", headers=headers)
                         with urllib.request.urlopen(ep_req, timeout=8) as ep_resp:
                             plex_eps = json.loads(ep_resp.read().decode("utf-8")).get("MediaContainer", {}).get("Metadata", []) or []
+                    except Exception:
+                        plex_eps = []
 
-                        eligible_se_ep = set()
-                        for pep in plex_eps:
-                            ep_rk = str(pep.get("ratingKey", ""))
-                            if not ep_rk or ep_rk in active_keys:
-                                continue
-                            if int(pep.get("viewCount") or 0) <= 0:
-                                continue
-                            lv = int(pep.get("lastViewedAt") or show.get("lastRatedAt") or 0)
-                            if lv and (now_ts - lv) < min_age:
-                                continue
-                            s_num = pep.get("parentIndex")
-                            e_num = pep.get("index")
-                            if s_num is not None and e_num is not None:
-                                eligible_se_ep.add((int(s_num), int(e_num)))
-
-                        if not eligible_se_ep:
+                    eps_by_season = {}
+                    for pep in plex_eps:
+                        s_num = pep.get("parentIndex")
+                        e_num = pep.get("index")
+                        if s_num is None or e_num is None or int(s_num) <= 0:
                             continue
+                        eps_by_season.setdefault(int(s_num), []).append(pep)
+
+                    def _trakt_ep_ts(sn, en):
+                        if tvdb_id and (tvdb_id, sn, en) in trakt_watched_eps_tvdb:
+                            return trakt_watched_eps_tvdb[(tvdb_id, sn, en)]
+                        if imdb_id and (imdb_id, sn, en) in trakt_watched_eps_imdb:
+                            return trakt_watched_eps_imdb[(imdb_id, sn, en)]
+                        return 0
+
+                    def _is_ep_watched_trakt(sn, en):
+                        if tvdb_id and (tvdb_id, sn, en) in trakt_watched_eps_tvdb:
+                            return True
+                        if imdb_id and (imdb_id, sn, en) in trakt_watched_eps_imdb:
+                            return True
+                        return False
+
+                    def _is_ep_watched_any(pep):
+                        if int(pep.get("viewCount") or 0) > 0:
+                            return True
+                        sn = pep.get("parentIndex")
+                        en = pep.get("index")
+                        return (sn is not None and en is not None and _is_ep_watched_trakt(int(sn), int(en)))
+
+                    present_eps = [ep for slist in eps_by_season.values() for ep in slist]
+                    leaf_count = int(show.get("leafCount") or 0)
+                    viewed_leaf_count = int(show.get("viewedLeafCount") or 0)
+                    if present_eps:
+                        all_present_watched = all(_is_ep_watched_any(ep) for ep in present_eps)
+                    else:
+                        all_present_watched = leaf_count > 0 and viewed_leaf_count >= leaf_count
+
+                    eligible_se_ep = set()
+                    eligible_full_seasons = set()
+                    show_sync_state = {"show_pushed": False, "show_pulled": False}
+                    show_rated_ts = max(
+                        plex_show_rated_ts if plex_show_rating else 0,
+                        int(trakt_show_rated_ts or 0) if trakt_show_rating else 0,
+                    )
+
+                    if tv_delete_files:
+                        if eff_tv_mode == "delete_season_after_rating":
+                            for s_num, s_eps in sorted(eps_by_season.items()):
+                                s_meta = seasons_by_num.get(s_num) or {}
+                                season_rk = str(s_meta.get("ratingKey") or "")
+                                if season_rk and season_rk in active_keys:
+                                    continue
+                                if any(str(ep.get("ratingKey") or "") in active_keys for ep in s_eps):
+                                    continue
+                                if not all(_is_ep_watched_any(ep) for ep in s_eps):
+                                    continue
+                                if trakt_headers and not show_ids:
+                                    continue
+
+                                season_max_viewed = max(
+                                    [max(int(ep.get("lastViewedAt") or 0), _trakt_ep_ts(s_num, int(ep["index"]))) for ep in s_eps] + [0]
+                                )
+                                season_max_added = max([int(ep.get("addedAt") or 0) for ep in s_eps] + [0])
+
+                                plex_season_rating = s_meta.get("userRating")
+                                plex_season_rated_ts = int(s_meta.get("lastRatedAt") or 0)
+                                trakt_ss_pair = (
+                                    (trakt_season_ratings_tvdb.get((tvdb_id, s_num)) if tvdb_id else None)
+                                    or (trakt_season_ratings_imdb.get((imdb_id, s_num)) if imdb_id else None)
+                                )
+                                trakt_season_rating = trakt_ss_pair[0] if trakt_ss_pair else None
+                                trakt_season_rated_ts = trakt_ss_pair[1] if trakt_ss_pair else 0
+
+                                plex_season_ok = (
+                                    bool(plex_season_rating)
+                                    and (now_ts - max(season_max_viewed, plex_season_rated_ts)) >= tv_min_age
+                                )
+                                trakt_season_ok = (
+                                    bool(trakt_season_rating)
+                                    and (season_max_added == 0 or trakt_season_rated_ts >= (season_max_added - 86400))
+                                    and (now_ts - max(season_max_viewed, trakt_season_rated_ts)) >= tv_min_age
+                                )
+                                show_trigger_ok = (
+                                    bool(plex_show_rating or trakt_show_rating)
+                                    and all_present_watched
+                                    and (show_rated_ts == 0 or series_ended or season_max_added == 0 or show_rated_ts >= (season_max_added - 86400))
+                                    and (now_ts - max(season_max_viewed, show_rated_ts)) >= tv_min_age
+                                )
+
+                                if not (plex_season_ok or trakt_season_ok or show_trigger_ok):
+                                    continue
+
+                                ok_sync, synced_to_plex_now = _sync_plex_trakt_tv_season(
+                                    s_num=s_num,
+                                    s_eps=s_eps,
+                                    season_rk=season_rk,
+                                    show_rk=show_rk,
+                                    plex_headers=headers,
+                                    trakt_headers=trakt_headers,
+                                    show_ids=show_ids,
+                                    plex_season_rating=plex_season_rating,
+                                    trakt_season_rating=trakt_season_rating,
+                                    plex_show_rating=plex_show_rating,
+                                    trakt_show_rating=trakt_show_rating,
+                                    used_show_rating=show_trigger_ok,
+                                    is_ep_watched_trakt_fn=_is_ep_watched_trakt,
+                                    delete_files=tv_delete_files,
+                                    now_ts=now_ts,
+                                    show_sync_state=show_sync_state,
+                                )
+                                if not ok_sync:
+                                    continue
+                                if synced_to_plex_now:
+                                    if ignore_min_age:
+                                        time.sleep(0.5)
+                                    else:
+                                        summary["synced_pending_next_cycle"] += 1
+                                        continue
+
+                                eligible_full_seasons.add(s_num)
+                                for ep in s_eps:
+                                    eligible_se_ep.add((s_num, int(ep["index"])))
+                        else:
+                            # Per-episode cleanup (delete_episode_after_24h / delete_episode_immediate):
+                            # delete any watched episode exceeding tv_min_age without requiring rating or season end
+                            for s_num, s_eps in sorted(eps_by_season.items()):
+                                candidate_eps = []
+                                for pep in s_eps:
+                                    ep_rk = str(pep.get("ratingKey", ""))
+                                    if not ep_rk or ep_rk in active_keys:
+                                        continue
+                                    if not _is_ep_watched_any(pep):
+                                        continue
+                                    e_int = int(pep["index"])
+                                    lv = max(
+                                        int(pep.get("lastViewedAt") or 0),
+                                        _trakt_ep_ts(s_num, e_int),
+                                    )
+                                    if lv and (now_ts - lv) < tv_min_age:
+                                        continue
+                                    candidate_eps.append(pep)
+
+                                if not candidate_eps:
+                                    continue
+                                if trakt_headers and not show_ids:
+                                    continue
+
+                                # Push Plex-watched episodes to Trakt before deleting
+                                if trakt_headers and show_ids:
+                                    plex_only_eps = []
+                                    for pep in candidate_eps:
+                                        e_int = int(pep["index"])
+                                        if int(pep.get("viewCount") or 0) > 0 and not _is_ep_watched_trakt(s_num, e_int):
+                                            w_ts = int(pep.get("lastViewedAt") or now_ts)
+                                            plex_only_eps.append({
+                                                "number": e_int,
+                                                "watched_at": datetime.fromtimestamp(w_ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                                            })
+                                    if plex_only_eps:
+                                        try:
+                                            if not _trakt_post_json(
+                                                "https://api.trakt.tv/sync/history",
+                                                trakt_headers,
+                                                {"shows": [{"ids": show_ids, "seasons": [{"number": int(s_num), "episodes": plex_only_eps}]}]},
+                                            ):
+                                                continue
+                                        except Exception:
+                                            continue
+
+                                season_elig = set()
+                                for pep in candidate_eps:
+                                    ep_rk = str(pep.get("ratingKey", ""))
+                                    e_int = int(pep["index"])
+                                    synced_ep_now = False
+                                    if int(pep.get("viewCount") or 0) <= 0 and _is_ep_watched_trakt(s_num, e_int):
+                                        try:
+                                            sc_req = urllib.request.Request(
+                                                f"http://127.0.0.1:32400/:/scrobble?identifier=com.plexapp.plugins.library&key={ep_rk}",
+                                                headers=headers,
+                                                method="GET",
+                                            )
+                                            urllib.request.urlopen(sc_req, timeout=5).close()
+                                            synced_ep_now = True
+                                        except Exception:
+                                            continue
+                                    if synced_ep_now and not ignore_min_age:
+                                        summary["synced_pending_next_cycle"] += 1
+                                        continue
+                                    season_elig.add((s_num, e_int))
+
+                                eligible_se_ep |= season_elig
+                                if s_eps and len(season_elig) == len(s_eps):
+                                    eligible_full_seasons.add(s_num)
+
+                    # Whole-show Watchlist & Exclusion hygiene ONLY when ended & completely watched
+                    all_seasons_eligible = bool(eps_by_season) and all(sn in eligible_full_seasons for sn in eps_by_season)
+                    if series_ended and all_present_watched and (
+                        eff_tv_mode != "delete_season_after_rating"
+                        or bool(plex_show_rating or trakt_show_rating)
+                        or all_seasons_eligible
+                    ):
+                        if tvdb_id and not radarr_sonarr_sync.is_media_excluded("show", tvdb_id=tvdb_id, imdb_id=imdb_id):
+                            radarr_sonarr_sync.exclude_and_purge_media(
+                                "show",
+                                tvdb_id=tvdb_id,
+                                imdb_id=imdb_id,
+                                plex_guid=plex_guid,
+                                title=show.get("title", ""),
+                                year=show.get("year", 0),
+                                reason=f"watched_{eff_tv_mode}",
+                                cancel_queue=False,
+                            )
+                            summary["shows_excluded"] += 1
+
+                    if not tv_delete_files or not sonarr_online or not s_obj or not eligible_se_ep:
+                        continue
+                    s_path_str = str(s_obj.get("path") or "")
+                    if sonarr_stub_mode and (s_path_str.startswith("/tv_external/") or s_path_str.startswith("/series_external/")):
+                        continue
+
+                    try:
+                        if eligible_full_seasons and isinstance(s_obj.get("seasons"), list):
+                            seasons_changed = 0
+                            for son_se in s_obj["seasons"]:
+                                if son_se.get("seasonNumber") in eligible_full_seasons and son_se.get("monitored"):
+                                    son_se["monitored"] = False
+                                    seasons_changed += 1
+                            if seasons_changed:
+                                try:
+                                    radarr_sonarr_sync._api_request(
+                                        "http://127.0.0.1:8989",
+                                        sonarr_key,
+                                        f"/api/v3/series/{s_obj['id']}",
+                                        method="PUT",
+                                        payload=s_obj,
+                                        timeout=6,
+                                    )
+                                    summary["seasons_unmonitored"] += seasons_changed
+                                except Exception:
+                                    pass
 
                         sonarr_eps = radarr_sonarr_sync._api_request("http://127.0.0.1:8989", sonarr_key, f"/api/v3/episode?seriesId={s_obj['id']}", timeout=6) or []
                         unmon_ids = []
@@ -1385,14 +2109,20 @@ def cleanup_watched_media(mode="keep"):
                                 payload={"episodeIds": unmon_ids, "monitored": False},
                                 timeout=6,
                             )
+                        deleted_here = 0
                         for ef_id in del_ef_ids:
                             try:
                                 radarr_sonarr_sync._api_request("http://127.0.0.1:8989", sonarr_key, f"/api/v3/episodefile/{ef_id}", method="DELETE", timeout=6)
                                 cleaned_any_show = True
+                                deleted_here += 1
                             except Exception:
                                 pass
-                        if del_ef_ids:
-                            print(f"🧹 [WatchedCleanup] Deleted {len(del_ef_ids)} watched episode file(s) & unmonitored in Sonarr: {show.get('title')}")
+                        if deleted_here:
+                            summary["episodes_deleted"] += deleted_here
+                            se_tags = ",".join(f"S{sn:02d}" for sn in sorted(eligible_full_seasons))
+                            label_suffix = f" ({se_tags})" if se_tags else ""
+                            summary["items"].append(f"Show: {show.get('title', '')}{label_suffix}")
+                            print(f"🧹 [WatchedCleanup] Deleted {deleted_here} watched episode file(s) & unmonitored in Sonarr: {show.get('title')}{label_suffix}")
                     except Exception:
                         pass
 
@@ -1402,10 +2132,350 @@ def cleanup_watched_media(mode="keep"):
                         schedule_plex_empty_trash("series", delay=8)
                     except Exception:
                         pass
+
+        if ignore_min_age or summary["movies_deleted"] or summary["movies_protected"] or summary["movies_excluded"] or summary["episodes_deleted"] or summary["seasons_unmonitored"] or summary["shows_excluded"]:
+            rec_summary = (
+                f"Film: -{summary['movies_deleted']} (korunan {summary['movies_protected']}, dışlama +{summary['movies_excluded']}), "
+                f"Bölüm: -{summary['episodes_deleted']}, Sezon unmonitor: {summary['seasons_unmonitored']}"
+            )
+            record_maintenance_run("watched_cleanup", summary["status"], rec_summary)
+        return summary
     except Exception as e:
         print(f"⚠️ [WatchedCleanup] Skipped: {e}")
+        summary["status"] = "error"
+        summary["reason"] = str(e)
+        return summary
     finally:
         _watched_cleanup_lock.release()
+
+
+_tv_prefetch_lock = threading.Lock()
+
+
+def _collect_watched_tv_episodes_map(media_server="plex"):
+    """Returns ({tvdb_id: set((s, e))}, {imdb_id: set((s, e))}, any_source_online)."""
+    import json
+    import radarr_sonarr_sync
+
+    by_tvdb = {}
+    by_imdb = {}
+    any_online = False
+
+    if media_server == "jellyfin":
+        try:
+            from providers import JellyfinProvider
+            prov = JellyfinProvider()
+            uid = prov._get_primary_user_id() if (prov.get_api_key() and prov.is_online()) else None
+            if uid:
+                any_online = True
+                series_ids_map = {}
+                s_url = f"http://127.0.0.1:{prov.port}/Users/{uid}/Items?IncludeItemTypes=Series&Recursive=true&Fields=ProviderIds"
+                with urllib.request.urlopen(urllib.request.Request(s_url, headers=prov._headers()), timeout=8) as sresp:
+                    for sit in (json.loads(sresp.read().decode("utf-8")) or {}).get("Items") or []:
+                        sid = str(sit.get("Id") or "")
+                        pids = sit.get("ProviderIds") or {}
+                        tvdb_v = int(pids["Tvdb"]) if pids.get("Tvdb") else None
+                        imdb_v = str(pids["Imdb"]) if pids.get("Imdb") else ""
+                        if sid and (tvdb_v or imdb_v):
+                            series_ids_map[sid] = (tvdb_v, imdb_v)
+
+                ep_url = f"http://127.0.0.1:{prov.port}/Users/{uid}/Items?IncludeItemTypes=Episode&Recursive=true&Filters=IsPlayed&Fields=SeriesId"
+                with urllib.request.urlopen(urllib.request.Request(ep_url, headers=prov._headers()), timeout=10) as eresp:
+                    for ep in (json.loads(eresp.read().decode("utf-8")) or {}).get("Items") or []:
+                        sn = ep.get("ParentIndexNumber")
+                        en = ep.get("IndexNumber")
+                        sid = str(ep.get("SeriesId") or "")
+                        if sn is None or en is None or int(sn) <= 0 or int(en) <= 0 or sid not in series_ids_map:
+                            continue
+                        tvdb_v, imdb_v = series_ids_map[sid]
+                        pair = (int(sn), int(en))
+                        if tvdb_v:
+                            by_tvdb.setdefault(tvdb_v, set()).add(pair)
+                        if imdb_v:
+                            by_imdb.setdefault(imdb_v, set()).add(pair)
+        except Exception:
+            pass
+        return by_tvdb, by_imdb, any_online
+
+    # Plex watched episodes
+    plex_token = _get_plex_token()
+    if plex_token:
+        hdrs = {"X-Plex-Token": plex_token, "Accept": "application/json"}
+        try:
+            with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:32400/library/sections", headers=hdrs), timeout=5) as resp:
+                sections = json.loads(resp.read().decode("utf-8")).get("MediaContainer", {}).get("Directory", []) or []
+            any_online = True
+            for sec in sections:
+                if sec.get("type") not in ("show", "series"):
+                    continue
+                sec_key = sec.get("key")
+                with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:32400/library/sections/{sec_key}/all?includeGuids=1", headers=hdrs), timeout=8) as sresp:
+                    shows = json.loads(sresp.read().decode("utf-8")).get("MediaContainer", {}).get("Metadata", []) or []
+                for show in shows:
+                    srk = str(show.get("ratingKey") or "")
+                    if not srk or int(show.get("viewedLeafCount") or 0) <= 0:
+                        continue
+                    tvdb_id = None
+                    imdb_id = ""
+                    for g in show.get("Guid") or []:
+                        gid = g.get("id", "")
+                        if gid.startswith("tvdb://"):
+                            try:
+                                tvdb_id = int(gid.replace("tvdb://", ""))
+                            except Exception:
+                                pass
+                        elif gid.startswith("imdb://"):
+                            imdb_id = gid.replace("imdb://", "")
+                    if not (tvdb_id or imdb_id):
+                        continue
+                    with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:32400/library/metadata/{srk}/allLeaves", headers=hdrs), timeout=8) as eresp:
+                        eps = json.loads(eresp.read().decode("utf-8")).get("MediaContainer", {}).get("Metadata", []) or []
+                    for ep in eps:
+                        sn = ep.get("parentIndex")
+                        en = ep.get("index")
+                        if sn is not None and en is not None and int(sn) > 0 and int(en) > 0 and int(ep.get("viewCount") or 0) > 0:
+                            pair = (int(sn), int(en))
+                            if tvdb_id:
+                                by_tvdb.setdefault(tvdb_id, set()).add(pair)
+                            if imdb_id:
+                                by_imdb.setdefault(imdb_id, set()).add(pair)
+        except Exception:
+            pass
+
+    # Trakt watched shows union
+    trakt_headers = radarr_sonarr_sync._get_trakt_headers()
+    if trakt_headers:
+        try:
+            with urllib.request.urlopen(urllib.request.Request("https://api.trakt.tv/sync/watched/shows", headers=trakt_headers), timeout=8) as tresp:
+                entries = json.loads(tresp.read().decode("utf-8")) or []
+            any_online = True
+            for entry in entries:
+                s_ids = (entry.get("show") or {}).get("ids") or {}
+                s_tvdb = int(s_ids["tvdb"]) if s_ids.get("tvdb") else None
+                s_imdb = str(s_ids["imdb"]) if s_ids.get("imdb") else ""
+                for se in entry.get("seasons") or []:
+                    sn = se.get("number")
+                    if sn is None or int(sn) <= 0:
+                        continue
+                    for ep in se.get("episodes") or []:
+                        en = ep.get("number")
+                        if en is None or int(en) <= 0:
+                            continue
+                        pair = (int(sn), int(en))
+                        if s_tvdb:
+                            by_tvdb.setdefault(s_tvdb, set()).add(pair)
+                        if s_imdb:
+                            by_imdb.setdefault(s_imdb, set()).add(pair)
+        except Exception:
+            pass
+
+    return by_tvdb, by_imdb, any_online
+
+
+def advance_tv_series_progress(strategy=None, prefetch_buffer=None):
+    """Progressively monitors & searches the next TV season (or next N episodes in pilot mode)
+    in Sonarr as the user watches through existing episodes."""
+    eff_strategy = str(
+        strategy
+        or (watcher_instance.tv_download_strategy if watcher_instance else _read_tv_download_strategy())
+    ).strip()
+    try:
+        buf = int(
+            prefetch_buffer
+            if prefetch_buffer is not None
+            else (watcher_instance.tv_prefetch_buffer if watcher_instance else _read_tv_prefetch_buffer())
+        )
+    except Exception:
+        buf = 3
+    buf = max(1, min(10, buf))
+
+    res = {
+        "status": "ok",
+        "reason": "",
+        "strategy": eff_strategy,
+        "seasons_monitored": 0,
+        "episodes_monitored": 0,
+        "items": [],
+    }
+    if eff_strategy not in ("first_season_progressive", "pilot_progressive"):
+        res["status"] = "skipped"
+        res["reason"] = "strategy_not_progressive"
+        return res
+
+    if not _tv_prefetch_lock.acquire(blocking=False):
+        res["status"] = "busy"
+        res["reason"] = "already_running"
+        return res
+
+    try:
+        import features
+        import radarr_sonarr_sync
+
+        sonarr_key = radarr_sonarr_sync._get_api_key(os.path.join(radarr_sonarr_sync.SONARR_DIR, "config.xml"))
+        if not sonarr_key or not radarr_sonarr_sync._is_service_online("http://127.0.0.1:8989", sonarr_key):
+            res["status"] = "skipped"
+            res["reason"] = "sonarr_offline"
+            return res
+
+        ms = features.get_features().get("media_server", "plex")
+        watched_by_tvdb, watched_by_imdb, source_online = _collect_watched_tv_episodes_map(media_server=ms)
+        if not source_online:
+            res["status"] = "skipped"
+            res["reason"] = "media_source_offline"
+            return res
+
+        sonarr_series = radarr_sonarr_sync._api_request("http://127.0.0.1:8989", sonarr_key, "/api/v3/series", timeout=6) or []
+        sync_state = radarr_sonarr_sync.load_media_sync_state()
+        prefetched_seasons = sync_state.setdefault("prefetched_seasons", {})
+        prefetched_episodes = sync_state.setdefault("prefetched_episodes", {})
+        state_dirty = False
+        now_ts = time.time()
+
+        for s_obj in sonarr_series:
+            if not s_obj.get("monitored"):
+                continue
+            tvdb_id = int(s_obj["tvdbId"]) if s_obj.get("tvdbId") else None
+            imdb_id = str(s_obj.get("imdbId") or "")
+            if radarr_sonarr_sync.is_media_excluded("show", tvdb_id=tvdb_id, imdb_id=imdb_id):
+                continue
+
+            watched_se = set()
+            if tvdb_id and tvdb_id in watched_by_tvdb:
+                watched_se |= watched_by_tvdb[tvdb_id]
+            if imdb_id and imdb_id in watched_by_imdb:
+                watched_se |= watched_by_imdb[imdb_id]
+            watched_se = {(s, e) for (s, e) in watched_se if s > 0 and e > 0}
+            if not watched_se:
+                continue
+
+            sonarr_eps = radarr_sonarr_sync._api_request(
+                "http://127.0.0.1:8989",
+                sonarr_key,
+                f"/api/v3/episode?seriesId={s_obj['id']}",
+                timeout=6,
+            ) or []
+
+            aired_eps = []
+            for ep in sonarr_eps:
+                sn = int(ep.get("seasonNumber") or 0)
+                en = int(ep.get("episodeNumber") or 0)
+                if sn <= 0 or en <= 0:
+                    continue
+                air_str = ep.get("airDateUtc") or ep.get("airDate") or ""
+                air_ts = _parse_iso_ts(air_str) if air_str else 0
+                if air_ts and air_ts > now_ts:
+                    continue
+                if not air_str and not ep.get("hasFile"):
+                    continue
+                aired_eps.append(ep)
+            aired_eps.sort(key=lambda e: (int(e["seasonNumber"]), int(e["episodeNumber"])))
+            if not aired_eps:
+                continue
+
+            show_key = str(tvdb_id or imdb_id or s_obj.get("id"))
+            max_s, max_e = max(watched_se)
+
+            if eff_strategy == "first_season_progressive":
+                cur_eps = [ep for ep in aired_eps if int(ep["seasonNumber"]) == max_s]
+                if not cur_eps:
+                    continue
+                watched_in_cur = sum(1 for ep in cur_eps if (max_s, int(ep["episodeNumber"])) in watched_se)
+                remaining_in_cur = len(cur_eps) - watched_in_cur
+                if remaining_in_cur <= 2 or (watched_in_cur / len(cur_eps)) >= 0.75:
+                    next_s = max_s + 1
+                    pf_key = f"{show_key}:{next_s}"
+                    next_eps = [ep for ep in aired_eps if int(ep["seasonNumber"]) == next_s]
+                    season_obj = next((se for se in (s_obj.get("seasons") or []) if se.get("seasonNumber") == next_s), None)
+                    if not next_eps or pf_key in prefetched_seasons:
+                        continue
+                    if season_obj and season_obj.get("monitored"):
+                        continue
+                    if any((next_s, int(ep["episodeNumber"])) in watched_se or ep.get("hasFile") for ep in next_eps):
+                        continue
+
+                    if season_obj is not None:
+                        season_obj["monitored"] = True
+                        radarr_sonarr_sync._api_request(
+                            "http://127.0.0.1:8989",
+                            sonarr_key,
+                            f"/api/v3/series/{s_obj['id']}",
+                            method="PUT",
+                            payload=s_obj,
+                            timeout=6,
+                        )
+                    ep_ids = [int(ep["id"]) for ep in next_eps if ep.get("id")]
+                    if ep_ids:
+                        radarr_sonarr_sync._api_request(
+                            "http://127.0.0.1:8989",
+                            sonarr_key,
+                            "/api/v3/episode/monitor",
+                            method="PUT",
+                            payload={"episodeIds": ep_ids, "monitored": True},
+                            timeout=6,
+                        )
+                    radarr_sonarr_sync._api_request(
+                        "http://127.0.0.1:8989",
+                        sonarr_key,
+                        "/api/v3/command",
+                        method="POST",
+                        payload={"name": "SeasonSearch", "seriesId": s_obj["id"], "seasonNumber": next_s},
+                        timeout=6,
+                    )
+                    prefetched_seasons[pf_key] = int(now_ts)
+                    state_dirty = True
+                    res["seasons_monitored"] += 1
+                    res["items"].append(f"{s_obj.get('title', '')} S{next_s:02d}")
+                    print(f"📺 [TVPrefetch] Auto-monitored & searching next season: {s_obj.get('title')} S{next_s:02d}")
+
+            elif eff_strategy == "pilot_progressive":
+                ahead_eps = [ep for ep in aired_eps if (int(ep["seasonNumber"]), int(ep["episodeNumber"])) > (max_s, max_e)]
+                window = ahead_eps[:buf]
+                to_monitor = []
+                for ep in window:
+                    sn = int(ep["seasonNumber"])
+                    en = int(ep["episodeNumber"])
+                    ep_key = f"{show_key}:{sn}:{en}"
+                    if ep.get("monitored") or ep.get("hasFile") or (sn, en) in watched_se or ep_key in prefetched_episodes:
+                        continue
+                    if ep.get("id"):
+                        to_monitor.append(ep)
+
+                if to_monitor:
+                    ep_ids = [int(ep["id"]) for ep in to_monitor]
+                    radarr_sonarr_sync._api_request(
+                        "http://127.0.0.1:8989",
+                        sonarr_key,
+                        "/api/v3/episode/monitor",
+                        method="PUT",
+                        payload={"episodeIds": ep_ids, "monitored": True},
+                        timeout=6,
+                    )
+                    radarr_sonarr_sync._api_request(
+                        "http://127.0.0.1:8989",
+                        sonarr_key,
+                        "/api/v3/command",
+                        method="POST",
+                        payload={"name": "EpisodeSearch", "episodeIds": ep_ids},
+                        timeout=6,
+                    )
+                    for ep in to_monitor:
+                        sn = int(ep["seasonNumber"])
+                        en = int(ep["episodeNumber"])
+                        prefetched_episodes[f"{show_key}:{sn}:{en}"] = int(now_ts)
+                        res["items"].append(f"{s_obj.get('title', '')} S{sn:02d}E{en:02d}")
+                    state_dirty = True
+                    res["episodes_monitored"] += len(to_monitor)
+                    print(f"📺 [TVPrefetch] Auto-monitored {len(to_monitor)} next episode(s) for {s_obj.get('title')}")
+
+        if state_dirty:
+            radarr_sonarr_sync.save_media_sync_state(sync_state)
+        return res
+    except Exception as e:
+        res["status"] = "error"
+        res["reason"] = str(e)
+        return res
+    finally:
+        _tv_prefetch_lock.release()
 
 
 _music_cleanup_lock = threading.Lock()
@@ -2217,6 +3287,281 @@ def run_scheduled_music_discovery(force=False):
         return {"status": "error", "error": str(e)}
     finally:
         _music_discovery_lock.release()
+
+
+def _compose_up_container(cname, force_stub=False):
+    """Yields compose-up output lines for a single managed media server or *arr container."""
+    import container_runtime
+    import podman_manager
+
+    project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    services_dir = os.path.join(project_root, "services")
+    if cname == "media_center_plex":
+        cwd = os.path.join(services_dir, "plex")
+        svc = "plex"
+    elif cname == "media_center_jellyfin":
+        cwd = os.path.join(services_dir, "jellyfin")
+        svc = "jellyfin"
+    else:
+        cwd = os.path.join(services_dir, "tools")
+        svc = podman_manager.TOOL_MAP.get(cname) or cname.replace("media_center_", "")
+    for log in podman_manager.run_command_generator(
+        container_runtime.compose_up_cmd(svc, cwd=cwd),
+        cwd=cwd,
+        force_stub=force_stub,
+    ):
+        yield log
+
+
+def _wait_for_watched_cleanup_services(needed, ms_container, max_wait=45.0):
+    """Waits up to max_wait seconds for active media server + Radarr/Sonarr HTTP APIs."""
+    import bootstrapper
+    import radarr_sonarr_sync
+
+    deadline = time.time() + float(max_wait)
+    if ms_container in needed:
+        ms_url = "http://127.0.0.1:8096/" if ms_container == "media_center_jellyfin" else "http://127.0.0.1:32400/identity"
+        bootstrapper._wait_for_http(ms_url, max_wait=max(2, int(deadline - time.time())))
+    if "media_center_radarr" in needed:
+        r_key = radarr_sonarr_sync._get_api_key(os.path.join(radarr_sonarr_sync.RADARR_DIR, "config.xml"))
+        while time.time() < deadline:
+            if radarr_sonarr_sync._is_service_online("http://127.0.0.1:7878", r_key):
+                break
+            time.sleep(1.0)
+    if "media_center_sonarr" in needed:
+        s_key = radarr_sonarr_sync._get_api_key(os.path.join(radarr_sonarr_sync.SONARR_DIR, "config.xml"))
+        while time.time() < deadline:
+            if radarr_sonarr_sync._is_service_online("http://127.0.0.1:8989", s_key):
+                break
+            time.sleep(1.0)
+
+
+def run_watched_cleanup_gen(mode=None):
+    """SSE generator for manual watched & rated media cleanup + progressive TV auto-prefetch.
+    Temporarily brings up required containers / external disk if sleeping, runs immediate cleanup,
+    and cleanly restores previous stub/sleep state afterwards."""
+    import container_runtime
+    import features
+    import podman_manager
+    import radarr_sonarr_sync
+
+    if mode is not None:
+        movie_mode = str(mode).strip()
+        tv_mode = _map_legacy_tv_mode(mode)
+    else:
+        movie_mode = watcher_instance.watched_movie_action if watcher_instance else _read_watched_movie_action()
+        tv_mode = watcher_instance.watched_tv_action if watcher_instance else _read_watched_tv_action()
+    keep_rating = watcher_instance.movie_keep_min_rating if watcher_instance else _read_movie_keep_min_rating()
+    tv_strategy = watcher_instance.tv_download_strategy if watcher_instance else _read_tv_download_strategy()
+    tv_buf = watcher_instance.tv_prefetch_buffer if watcher_instance else _read_tv_prefetch_buffer()
+
+    feats = features.get_features()
+    ms_container = podman_manager.get_active_media_server_container()
+    needed = [ms_container]
+    if feats.get("enable_downloads", True):
+        needed.extend(["media_center_radarr", "media_center_sonarr"])
+
+    temp_started = set()
+    was_stub = set()
+    had_external = False
+    altered_state = False
+
+    try:
+        running = container_runtime.list_running_containers("media_center_")
+        had_external = bool(podman_manager.get_containers_using_external_disk(running_names=running))
+        was_stub = {c for c in needed if (c in running) and podman_manager.get_container_mount_mode(c) == "stub"}
+
+        active_disk = disk_manager.get_active_disk()
+        saved_letter = disk_manager.get_saved_disk_letter()
+        ext_available = bool((active_disk and active_disk.get("connected")) or saved_letter)
+        any_stopped = any(c not in running for c in needed)
+
+        yield f"[*] İzlenen & puanlanan içerik bakımı başlatılıyor (Film: {movie_mode} · Dizi: {tv_mode})...\n"
+        if any_stopped or (ext_available and was_stub):
+            altered_state = True
+            for log in podman_manager.ensure_podman_machine():
+                yield log
+            if ext_available and not (active_disk and active_disk.get("connected")) and disk_manager.wake_all_external_drives():
+                yield "[+] Harici arşiv diski geçici olarak uyandırılıyor...\n"
+                wake_deadline = time.time() + 8.0
+                while time.time() < wake_deadline:
+                    active_disk = disk_manager.get_active_disk()
+                    if active_disk and active_disk.get("connected") and active_disk.get("letter"):
+                        break
+                    time.sleep(1.0)
+                else:
+                    active_disk = disk_manager.get_active_disk()
+
+            use_ext = bool(active_disk and active_disk.get("connected"))
+            for log in podman_manager.ensure_network():
+                yield log
+            if use_ext:
+                for log in podman_manager.ensure_external_mounts(use_external_disk=True, target_containers=set(needed)):
+                    yield log
+
+            running_after_prep = container_runtime.list_running_containers("media_center_")
+            for cname in needed:
+                if cname not in running_after_prep:
+                    if cname not in was_stub:
+                        temp_started.add(cname)
+                    yield f"[+] Servis geçici olarak hazırlanıyor: {cname}...\n"
+                    for log in _compose_up_container(cname, force_stub=(not use_ext)):
+                        yield log
+
+            yield "[*] Medya sunucusu ve Radarr/Sonarr bağlantıları bekleniyor...\n"
+            _wait_for_watched_cleanup_services(needed, ms_container, max_wait=45.0)
+
+        yield "[*] Radarr/Sonarr silme & dışlama kayıtları eşitleniyor...\n"
+        radarr_sonarr_sync.reconcile_arr_deletions()
+        if feats.get("media_server", "plex") == "plex" and feats.get("enable_downloads", True):
+            yield "[*] Plex & Trakt Watchlist eşitleniyor...\n"
+            sync_trakt_watchlist()
+
+        res = cleanup_watched_media(
+            ignore_min_age=True,
+            movie_mode=movie_mode,
+            tv_mode=tv_mode,
+            movie_keep_min_rating=keep_rating,
+        )
+
+        pf_res = {"status": "skipped", "seasons_monitored": 0, "episodes_monitored": 0, "items": []}
+        if feats.get("enable_downloads", True) and tv_strategy in ("first_season_progressive", "pilot_progressive"):
+            yield "[*] İlerlemeye bağlı sıradaki sezon/bölümler kontrol ediliyor...\n"
+            pf_res = advance_tv_series_progress(strategy=tv_strategy, prefetch_buffer=tv_buf)
+            for p_item in (pf_res.get("items") or [])[:15]:
+                yield f"[+] Sıradaki içerik kuyruğa alındı: {p_item}\n"
+
+        status = res.get("status", "ok")
+        summary_line = (
+            f"Film: -{res.get('movies_deleted', 0)} (korunan {res.get('movies_protected', 0)}, dışlama +{res.get('movies_excluded', 0)}) · "
+            f"Bölüm: -{res.get('episodes_deleted', 0)} · "
+            f"Sezon unmonitor: {res.get('seasons_unmonitored', 0)} · "
+            f"Dizi dışlama: +{res.get('shows_excluded', 0)}"
+        )
+        if pf_res.get("seasons_monitored") or pf_res.get("episodes_monitored"):
+            summary_line += f" · Yeni açılan: {pf_res.get('seasons_monitored', 0)} sezon, {pf_res.get('episodes_monitored', 0)} bölüm"
+
+        if status == "ok":
+            for it in (res.get("items") or [])[:15]:
+                yield f"[+] Temizlendi: {it}\n"
+            yield f"[✓] İzlenen içerik temizliği tamamlandı ({summary_line}).\n"
+            record_maintenance_run("watched_cleanup", "ok", summary_line)
+        else:
+            reason = res.get("reason") or status
+            msg = f"Temizlik atlandı ({reason})."
+            yield f"[!] {msg}\n"
+            record_maintenance_run("watched_cleanup", status, msg)
+    except Exception as exc:
+        err_msg = f"Hata: {exc}"
+        record_maintenance_run("watched_cleanup", "error", err_msg)
+        yield f"[X] İzlenen içerik temizliği hatası: {exc}\n"
+    finally:
+        if altered_state:
+            try:
+                if temp_started:
+                    still_up = sorted(c for c in temp_started if c in container_runtime.list_running_containers("media_center_"))
+                    if still_up:
+                        yield f"[-] Geçici başlatılan servisler kapatılıyor: {', '.join(still_up)}...\n"
+                        container_runtime.stop_containers(still_up, timeout_sec=10)
+                if was_stub and not had_external:
+                    yield "[-] Çalışan servisler disk-dostu (stub) moda döndürülüyor...\n"
+                    for log in podman_manager.ensure_external_mounts(use_external_disk=False, target_containers=was_stub):
+                        yield log
+                    for cname in sorted(was_stub):
+                        if cname not in container_runtime.list_running_containers("media_center_"):
+                            for log in _compose_up_container(cname, force_stub=True):
+                                yield log
+                if not had_external and not podman_manager.get_containers_using_external_disk():
+                    for log in podman_manager.release_external_mounts_with_logs(power_down=True):
+                        yield log
+            except Exception as cleanup_exc:
+                yield f"[!] Eski durum geri yüklenirken uyarı: {cleanup_exc}\n"
+
+
+def run_watchlist_sync_gen():
+    """SSE generator for manual Watchlist, Radarr/Sonarr Import Exclusion, and ImportListSync reconciliation."""
+    import features
+    import radarr_sonarr_sync
+
+    try:
+        yield "[*] Radarr/Sonarr silme kayıtları kontrol ediliyor...\n"
+        radarr_sonarr_sync.reconcile_arr_deletions()
+
+        feats = features.get_features()
+        if feats.get("media_server", "plex") == "plex":
+            yield "[*] Plex ↔ Trakt Watchlist ve dışlamalar eşitleniyor...\n"
+            sync_trakt_watchlist()
+
+        yield "[*] Radarr & Sonarr kütüphane senkronizasyonu (sync_all) çalıştırılıyor...\n"
+        radarr_sonarr_sync.sync_all()
+        radarr_sonarr_sync.trigger_radarr_command("ImportListSync")
+        radarr_sonarr_sync.trigger_sonarr_command("ImportListSync")
+
+        try:
+            import hub_api
+            hub_api._trakt_cache["ts"] = 0
+            hub_api._summary_cache["ts"] = 0
+        except Exception:
+            pass
+
+        st = radarr_sonarr_sync.load_media_sync_state() or {}
+        m_excl = len(st.get("excluded_movies") or {})
+        s_excl = len(st.get("excluded_series") or {})
+        summary = f"Watchlist eşitlendi · Hariç tutulan: {m_excl} film, {s_excl} dizi"
+        record_maintenance_run("watchlist_sync", "ok", summary)
+        yield f"[✓] {summary}.\n"
+    except Exception as exc:
+        record_maintenance_run("watchlist_sync", "error", str(exc))
+        yield f"[X] Watchlist & dışlama eşitleme hatası: {exc}\n"
+
+
+def run_music_cleanup_gen():
+    """SSE generator for manual Plexamp ratings sync, <2★ cleanup, and music folder hygiene."""
+    try:
+        yield "[*] Plexamp puan eşitleme & beğenilmeyen (<2★) parça temizliği başlatılıyor...\n"
+        music_dir = watcher_instance.target_folders.get("music") if watcher_instance else None
+        res = sync_music_ratings_and_recommendations(force_empty_trash=True, music_dir=music_dir)
+        hyg = res.get("hygiene") or cleanup_music_hygiene(music_dir)
+        if res.get("status") == "ok":
+            del_cnt = len(res.get("deleted") or [])
+            lb_cnt = int(res.get("lb_synced") or 0)
+            aur_cnt = int(res.get("aurral_favorites_synced") or 0)
+            fb_cnt = int(res.get("artist_feedback_synced") or 0)
+            tmp_rm = int((hyg or {}).get("tmp_removed") or 0)
+            dir_rm = int((hyg or {}).get("dirs_removed") or 0)
+            summary = f"Silinen <2★: {del_cnt} · LB/Aurral eşitleme: {lb_cnt + aur_cnt + fb_cnt} · Artık temizlik: {tmp_rm + dir_rm}"
+            record_maintenance_run("music_cleanup", "ok", summary)
+            yield f"[✓] Müzik bakımı tamamlandı ({summary}).\n"
+        else:
+            reason = res.get("error") or res.get("reason") or res.get("status") or "atlandı"
+            record_maintenance_run("music_cleanup", str(res.get("status") or "skipped"), str(reason))
+            yield f"[!] Müzik bakımı sonucu: {reason}\n"
+    except Exception as exc:
+        record_maintenance_run("music_cleanup", "error", str(exc))
+        yield f"[X] Müzik temizliği hatası: {exc}\n"
+
+
+def run_music_discovery_gen():
+    """SSE generator for manual Aurral recommendation Flows and playlist download sync."""
+    try:
+        yield "[*] Aurral müzik öneri listeleri (Discover Flows) tetikleniyor...\n"
+        res = run_scheduled_music_discovery(force=True)
+        status = res.get("status", "error")
+        if status == "ok":
+            flows = res.get("triggered_flows") or []
+            pls = res.get("synced_playlists") or []
+            summary = f"Flow: {len(flows)} · Playlist: {len(pls)}"
+            if res.get("note"):
+                yield f"[i] {res['note']}\n"
+            record_maintenance_run("music_discovery", "ok", summary)
+            yield f"[✓] Müzik keşif listeleri güncellendi ({summary}).\n"
+        else:
+            err = res.get("error") or status
+            record_maintenance_run("music_discovery", status, str(err))
+            yield f"[!] Müzik keşif tetiklenemedi ({err}).\n"
+    except Exception as exc:
+        record_maintenance_run("music_discovery", "error", str(exc))
+        yield f"[X] Müzik keşif hatası: {exc}\n"
 
 
 watcher_instance = None

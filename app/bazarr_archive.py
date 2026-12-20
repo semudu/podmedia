@@ -2,11 +2,13 @@ import os
 import re
 import json
 import time
+import sqlite3
 import threading
 import configparser
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timedelta
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_FILE = os.path.join(PROJECT_ROOT, "config.properties")
@@ -21,10 +23,11 @@ SCHEDULE_INTERVALS = {
     "every_3_days": 3 * 86400,
     "weekly": 7 * 86400,
 }
-MAX_SCAN_WAIT_SECONDS = 1500  # 25 min safety cap so external disk never stays spun up indefinitely
+MAX_SCAN_WAIT_SECONDS = 2400  # 40 min safety cap so queued ffsubsync jobs complete cleanly without leaving disk up
 
 _scan_lock = threading.Lock()
 _state_lock = threading.RLock()
+_plex_sub_sync_lock = threading.Lock()
 
 
 def get_archive_schedule():
@@ -47,6 +50,8 @@ def _default_state():
         "last_status": "never",
         "last_summary": "",
         "last_error": "",
+        "last_plex_sub_sync_iso": "",
+        "synced_attempt_keys": [],
     }
 
 
@@ -63,6 +68,10 @@ def load_state():
                 base["last_status"] = str(raw.get("last_status") or "never")
                 base["last_summary"] = str(raw.get("last_summary") or "")
                 base["last_error"] = str(raw.get("last_error") or "")
+                base["last_plex_sub_sync_iso"] = str(raw.get("last_plex_sub_sync_iso") or "")
+                raw_keys = raw.get("synced_attempt_keys")
+                if isinstance(raw_keys, list):
+                    base["synced_attempt_keys"] = [str(x) for x in raw_keys if str(x).strip()][-500:]
         except Exception:
             pass
         return base
@@ -71,10 +80,17 @@ def load_state():
 def save_state(state):
     with _state_lock:
         try:
+            merged = load_state()
+            if isinstance(state, dict):
+                for k, v in state.items():
+                    if k == "synced_attempt_keys" and isinstance(v, list):
+                        merged[k] = [str(x) for x in v if str(x).strip()][-500:]
+                    elif k in merged or isinstance(v, (str, int, float, bool)):
+                        merged[k] = v
             os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
             tmp = STATE_FILE + ".tmp"
             with open(tmp, "w", encoding="utf-8") as fp:
-                json.dump(state, fp, indent=2, ensure_ascii=False)
+                json.dump(merged, fp, indent=2, ensure_ascii=False)
             os.replace(tmp, STATE_FILE)
         except Exception:
             pass
@@ -467,6 +483,644 @@ def _run_task_stage(bazarr_key, candidate_ids, available_tasks, deadline, poll_i
     return triggered, finished, errors
 
 
+def _get_active_bazarr_jobs(bazarr_key):
+    """Returns currently running or pending jobs from Bazarr's jobs_queue (including ffsubsync)."""
+    hdrs = {"X-API-KEY": bazarr_key, "Accept": "application/json"}
+    rows = _extract_tasks(_http_json("http://127.0.0.1:6767/api/system/jobs", headers=hdrs, timeout=6))
+    return [
+        j for j in rows
+        if str(j.get("status") or "").strip().lower() in ("running", "pending")
+    ]
+
+
+def _wait_for_bazarr_jobs_queue(bazarr_key, deadline, poll_interval=5.0, settle_grace=4.0):
+    """Waits until Bazarr's async jobs_queue (such as queued ffsubsync jobs) finishes."""
+    p_int = max(0.01, float(poll_interval))
+    effective_grace = max(p_int * 2.0, 0.02) if p_int < 0.5 else max(0.0, float(settle_grace))
+    saw_active = False
+    start_ts = time.time()
+
+    while time.time() < deadline:
+        try:
+            active_jobs = _get_active_bazarr_jobs(bazarr_key)
+        except Exception:
+            active_jobs = []
+
+        if active_jobs:
+            saw_active = True
+        else:
+            if saw_active:
+                remaining_settle = max(0.0, deadline - time.time())
+                settle_sleep = min(1.5, p_int, remaining_settle)
+                if settle_sleep > 0:
+                    time.sleep(settle_sleep)
+                try:
+                    active2 = _get_active_bazarr_jobs(bazarr_key)
+                except Exception:
+                    active2 = []
+                if not active2:
+                    return True
+                saw_active = True
+            elif (time.time() - start_ts) >= effective_grace:
+                return True
+
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            break
+        sleep_step = min(1.0, p_int) if not saw_active else p_int
+        time.sleep(min(sleep_step, remaining))
+    return False
+
+
+def _norm_guid_token(val):
+    return str(val or "").strip().lower()
+
+
+def _extract_plex_guids(item):
+    out = set()
+    for g in (item.get("Guid") or []):
+        gid = _norm_guid_token(g.get("id") if isinstance(g, dict) else "")
+        if gid:
+            out.add(gid)
+    top_guid = _norm_guid_token(item.get("guid"))
+    if top_guid:
+        out.add(top_guid)
+    return out
+
+
+def _prefer_local_external_subtitles_in_plex(rating_keys, hdrs, refresh_wait=1.5):
+    """Switches refreshed Plex items off broken on-demand OpenSubtitles tracks onto newly indexed local .srt files."""
+    if not rating_keys:
+        return 0
+    if refresh_wait and float(refresh_wait) > 0:
+        time.sleep(float(refresh_wait))
+
+    switched = 0
+    seen = []
+    for rk in rating_keys:
+        rk_str = str(rk or "").strip()
+        if rk_str and rk_str not in seen:
+            seen.append(rk_str)
+
+    for rk in seen:
+        try:
+            meta = _http_json(f"http://127.0.0.1:32400/library/metadata/{rk}", headers=hdrs, timeout=6) or {}
+            item = ((meta.get("MediaContainer") or {}).get("Metadata") or [None])[0]
+            if not isinstance(item, dict):
+                continue
+            for med in (item.get("Media") or []):
+                for part in (med.get("Part") or []):
+                    part_id = part.get("id")
+                    if not part_id:
+                        continue
+                    sub_streams = [s for s in (part.get("Stream") or []) if int(s.get("streamType") or 0) == 3]
+                    selected_ondemand = [s for s in sub_streams if s.get("selected") and s.get("providerTitle")]
+                    if not selected_ondemand:
+                        continue
+                    local_externals = [
+                        s for s in sub_streams
+                        if (not s.get("providerTitle"))
+                        and str(s.get("key") or "").startswith("/library/streams/")
+                        and s.get("id")
+                    ]
+                    if not local_externals:
+                        continue
+                    target_stream = None
+                    for sel in selected_ondemand:
+                        sel_lang = str(sel.get("languageCode") or "").strip().lower()
+                        sel_forced = bool(sel.get("forced"))
+                        target_stream = next(
+                            (
+                                loc for loc in local_externals
+                                if str(loc.get("languageCode") or "").strip().lower() == sel_lang
+                                and bool(loc.get("forced")) == sel_forced
+                            ),
+                            None,
+                        )
+                        if target_stream:
+                            break
+                    if not target_stream:
+                        continue
+                    stream_id = target_stream["id"]
+                    _http_json(
+                        f"http://127.0.0.1:32400/library/parts/{part_id}?subtitleStreamID={urllib.parse.quote(str(stream_id))}&allParts=1",
+                        headers=hdrs,
+                        method="PUT",
+                        timeout=6,
+                    )
+                    switched += 1
+        except Exception:
+            pass
+    return switched
+
+
+def _map_plex_path_to_host(plex_path, active_disk=None):
+    """Maps container-side Plex media paths (/media_external/... or /media/...) to host filesystem paths."""
+    import podman_manager
+
+    p = str(plex_path or "").replace("\\", "/").strip()
+    if not p:
+        return ""
+    if p.startswith("/media_external/"):
+        if active_disk and active_disk.get("connected") and active_disk.get("media_path"):
+            rel = p[len("/media_external/"):].replace("/", os.sep)
+            return os.path.join(active_disk["media_path"], rel)
+        return ""
+    if p.startswith("/media/"):
+        rel = p[len("/media/"):].replace("/", os.sep)
+        media_cfg = getattr(podman_manager, "MEDIA_DIR", "./media")
+        local_base = os.path.abspath(os.path.join(PROJECT_ROOT, media_cfg)) if not os.path.isabs(media_cfg) else media_cfg
+        return os.path.join(local_base, rel)
+    return ""
+
+
+def _list_disk_sidecars(video_host_path):
+    """Returns sidecar subtitle filenames next to video_host_path matching <stem>.<lang>.<ext>."""
+    if not video_host_path or not os.path.exists(video_host_path):
+        return []
+    folder = os.path.dirname(video_host_path)
+    stem = os.path.splitext(os.path.basename(video_host_path))[0].lower()
+    if not stem or not os.path.isdir(folder):
+        return []
+    out = []
+    try:
+        for fn in os.listdir(folder):
+            low = fn.lower()
+            if low.endswith((".srt", ".ass", ".vtt")) and low.startswith(stem + "."):
+                out.append(fn)
+    except Exception:
+        pass
+    return out
+
+
+def _trigger_bazarr_subtitle_sync(bazarr_key, params):
+    qs = urllib.parse.urlencode(params)
+    req = urllib.request.Request(
+        f"http://127.0.0.1:6767/api/subtitles?{qs}",
+        data=b"",
+        headers={"X-API-KEY": bazarr_key, "Accept": "application/json"},
+        method="PATCH",
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return int(getattr(resp, "status", 200))
+
+
+def _queue_unsynced_subtitles_in_bazarr(bazarr_key, max_batch=8):
+    """Queues Bazarr ffsubsync catch-up jobs for downloaded non-embedded subtitles with score <= 96%
+    that have not yet had a sync event recorded."""
+    if not bazarr_key or max_batch <= 0:
+        return []
+    db_path = os.path.join(PROJECT_ROOT, "services", "tools", "bazarr", "config", "db", "bazarr.db")
+    if not os.path.exists(db_path):
+        return []
+
+    encoded_path = urllib.parse.quote(db_path.replace(os.sep, "/"), safe="/:")
+    candidates = []
+    con = None
+    for uri_flags in ("mode=ro", "mode=ro&immutable=1"):
+        try:
+            con = sqlite3.connect(f"file:{encoded_path}?{uri_flags}", uri=True, timeout=3)
+            con.row_factory = sqlite3.Row
+            m_rows = con.execute(
+                """
+                SELECT h.radarrId AS item_id, h.language, h.score, h.score_out_of,
+                       h.subtitles_path, h.timestamp
+                FROM table_history_movie h
+                WHERE h.action IN (1, 2, 3)
+                  AND lower(coalesce(h.provider, '')) != 'embeddedsubtitles'
+                  AND coalesce(h.subtitles_path, '') != ''
+                  AND h.timestamp = (
+                      SELECT MAX(h2.timestamp) FROM table_history_movie h2
+                      WHERE h2.radarrId = h.radarrId AND h2.language = h.language AND h2.action IN (1, 2, 3)
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM table_history_movie hs
+                      WHERE hs.radarrId = h.radarrId AND hs.language = h.language
+                        AND hs.action = 5 AND hs.timestamp >= h.timestamp
+                  )
+                ORDER BY h.timestamp DESC
+                """
+            ).fetchall()
+            for r in m_rows:
+                candidates.append(("movie", dict(r), 180.0))
+
+            s_rows = con.execute(
+                """
+                SELECT h.sonarrEpisodeId AS item_id, h.language, h.score, h.score_out_of,
+                       h.subtitles_path, h.timestamp
+                FROM table_history h
+                WHERE h.action IN (1, 2, 3)
+                  AND lower(coalesce(h.provider, '')) != 'embeddedsubtitles'
+                  AND coalesce(h.subtitles_path, '') != ''
+                  AND h.timestamp = (
+                      SELECT MAX(h2.timestamp) FROM table_history h2
+                      WHERE h2.sonarrEpisodeId = h.sonarrEpisodeId AND h2.language = h.language AND h2.action IN (1, 2, 3)
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM table_history hs
+                      WHERE hs.sonarrEpisodeId = h.sonarrEpisodeId AND hs.language = h.language
+                        AND hs.action = 5 AND hs.timestamp >= h.timestamp
+                  )
+                ORDER BY h.timestamp DESC
+                """
+            ).fetchall()
+            for r in s_rows:
+                candidates.append(("episode", dict(r), 360.0))
+            break
+        except Exception:
+            if con is not None:
+                try:
+                    con.close()
+                except Exception:
+                    pass
+                con = None
+    if con is not None:
+        try:
+            con.close()
+        except Exception:
+            pass
+
+    if not candidates:
+        return []
+
+    st = load_state()
+    attempted = list(st.get("synced_attempt_keys") or [])
+    attempted_set = set(attempted)
+    triggered = []
+
+    for kind, row, default_max in candidates:
+        if len(triggered) >= max_batch:
+            break
+        item_id = row.get("item_id")
+        lang = str(row.get("language") or "").strip()
+        sub_path = str(row.get("subtitles_path") or "").strip()
+        ts = str(row.get("timestamp") or "").strip()
+        score = row.get("score")
+        if item_id is None or not lang or not sub_path or score is None:
+            continue
+        try:
+            max_sc = float(row.get("score_out_of") or 0) or float(default_max)
+            pct = (float(score) / max_sc) * 100.0
+        except (TypeError, ValueError, ZeroDivisionError):
+            continue
+        if pct > 96.0:
+            continue
+
+        key = f"{kind}:{item_id}:{lang}:{ts}"
+        if key in attempted_set:
+            continue
+
+        params = {
+            "action": "sync",
+            "id": int(item_id),
+            "type": kind,
+            "language": lang,
+            "path": sub_path,
+            "forced": "False",
+            "hi": "False",
+            "gss": "True",
+            "no_fix_framerate": "False",
+        }
+        try:
+            _trigger_bazarr_subtitle_sync(bazarr_key, params)
+            triggered.append(key)
+            attempted.append(key)
+            attempted_set.add(key)
+        except Exception:
+            pass
+
+    if triggered:
+        save_state({"synced_attempt_keys": attempted[-500:]})
+    return triggered
+
+
+def sync_new_subtitles_to_plex(since_iso=None, refresh_wait=2.5, full_audit=True):
+    """Reconciles Bazarr subtitles onto active Plex items (recent Bazarr history + full disk-to-Plex audit)
+    and switches off broken on-demand OpenSubtitles tracks to local external .srt files."""
+    import features
+    import media_watcher
+    import podman_manager
+    from disk_manager import disk_manager
+
+    if not _plex_sub_sync_lock.acquire(blocking=False):
+        return {"status": "busy"}
+
+    try:
+        feats = features.get_features()
+        if feats.get("media_server") != "plex" or not feats.get("enable_bazarr"):
+            return {"status": "skipped", "reason": "disabled"}
+
+        if podman_manager.get_container_mount_mode("media_center_plex") == "stub":
+            return {"status": "skipped", "reason": "plex_stub_mode"}
+
+        hdrs = dict(media_watcher._plex_headers() or {})
+        hdrs["Accept"] = "application/json"
+        if not hdrs.get("X-Plex-Token"):
+            return {"status": "skipped", "reason": "plex_token_missing"}
+
+        try:
+            sec_resp = _http_json("http://127.0.0.1:32400/library/sections", headers=hdrs, timeout=5) or {}
+        except Exception:
+            return {"status": "skipped", "reason": "plex_offline"}
+
+        sections = (sec_resp.get("MediaContainer") or {}).get("Directory") or []
+        movie_secs = [s.get("key") for s in sections if isinstance(s, dict) and s.get("type") == "movie" and s.get("key")]
+        show_secs = [s.get("key") for s in sections if isinstance(s, dict) and s.get("type") == "show" and s.get("key")]
+
+        db_path = os.path.join(PROJECT_ROOT, "services", "tools", "bazarr", "config", "db", "bazarr.db")
+        has_db = os.path.exists(db_path)
+        if not has_db and not full_audit:
+            return {"status": "skipped", "reason": "bazarr_db_missing"}
+
+        st = load_state()
+        cutoff_iso = str(since_iso or st.get("last_plex_sub_sync_iso") or "").strip()
+        if not cutoff_iso:
+            cutoff_iso = (datetime.now() - timedelta(hours=48)).strftime("%Y-%m-%d %H:%M:%S")
+
+        movie_rows = []
+        episode_rows = []
+        if has_db:
+            encoded_path = urllib.parse.quote(db_path.replace(os.sep, "/"), safe="/:")
+            con = None
+            for uri_flags in ("mode=ro", "mode=ro&immutable=1"):
+                try:
+                    con = sqlite3.connect(f"file:{encoded_path}?{uri_flags}", uri=True, timeout=3)
+                    con.row_factory = sqlite3.Row
+                    movie_rows = [
+                        dict(r) for r in con.execute(
+                            """
+                            SELECT m.radarrId, m.title, m.imdbId, m.tmdbId, m.path AS video_path,
+                                   MAX(h.timestamp) AS ts
+                            FROM table_history_movie h
+                            JOIN table_movies m ON m.radarrId = h.radarrId
+                            WHERE h.action IN (1, 2, 3, 5) AND h.timestamp > ?
+                            GROUP BY m.radarrId
+                            ORDER BY ts ASC
+                            """,
+                            (cutoff_iso,),
+                        ).fetchall()
+                    ]
+                    episode_rows = [
+                        dict(r) for r in con.execute(
+                            """
+                            SELECT s.sonarrSeriesId, s.title AS show_title, s.imdbId, s.tvdbId,
+                                   e.sonarrEpisodeId, e.season, e.episode, e.path AS video_path,
+                                   MAX(h.timestamp) AS ts
+                            FROM table_history h
+                            JOIN table_shows s ON s.sonarrSeriesId = h.sonarrSeriesId
+                            JOIN table_episodes e ON e.sonarrEpisodeId = h.sonarrEpisodeId
+                            WHERE h.action IN (1, 2, 3, 5) AND h.timestamp > ?
+                            GROUP BY e.sonarrEpisodeId
+                            ORDER BY ts ASC
+                            """,
+                            (cutoff_iso,),
+                        ).fetchall()
+                    ]
+                    break
+                except Exception:
+                    if con is not None:
+                        try:
+                            con.close()
+                        except Exception:
+                            pass
+                        con = None
+            if con is not None:
+                try:
+                    con.close()
+                except Exception:
+                    pass
+
+        refreshed_rks = []
+        refreshed_set = set()
+        switch_candidate_rks = []
+        matched_timestamps = []
+        refreshed_movies = 0
+        refreshed_episodes = 0
+
+        all_movie_items = []
+        by_imdb, by_tmdb, by_base, by_title = {}, {}, {}, {}
+        if (movie_rows or full_audit) and movie_secs:
+            for sec_id in movie_secs:
+                try:
+                    all_m = _http_json(
+                        f"http://127.0.0.1:32400/library/sections/{sec_id}/all?includeGuids=1",
+                        headers=hdrs,
+                        timeout=10,
+                    ) or {}
+                    for item in ((all_m.get("MediaContainer") or {}).get("Metadata") or []):
+                        rk = str(item.get("ratingKey") or "").strip()
+                        if not rk:
+                            continue
+                        all_movie_items.append(item)
+                        for g in _extract_plex_guids(item):
+                            if g.startswith("imdb://"):
+                                by_imdb.setdefault(g[7:], rk)
+                            elif g.startswith("tmdb://"):
+                                by_tmdb.setdefault(g[7:], rk)
+                        t = str(item.get("title") or "").strip().lower()
+                        if t:
+                            by_title.setdefault(t, rk)
+                        for med in (item.get("Media") or []):
+                            for part in (med.get("Part") or []):
+                                pf = str(part.get("file") or "").strip()
+                                if pf:
+                                    by_base.setdefault(os.path.basename(pf).lower(), rk)
+                except Exception:
+                    pass
+
+            for mr in movie_rows:
+                rk = None
+                imdb_val = _norm_guid_token(mr.get("imdbId"))
+                if imdb_val:
+                    imdb_tok = imdb_val if imdb_val.startswith("tt") else f"tt{imdb_val}"
+                    rk = by_imdb.get(imdb_tok)
+                if not rk and mr.get("tmdbId"):
+                    rk = by_tmdb.get(str(mr.get("tmdbId")).strip().lower())
+                if not rk and mr.get("video_path"):
+                    rk = by_base.get(os.path.basename(str(mr.get("video_path"))).lower())
+                if not rk and mr.get("title"):
+                    rk = by_title.get(str(mr.get("title")).strip().lower())
+                if rk:
+                    if rk not in refreshed_set:
+                        try:
+                            _http_json(f"http://127.0.0.1:32400/library/metadata/{rk}/refresh", headers=hdrs, method="PUT", timeout=8)
+                            refreshed_rks.append(rk)
+                            refreshed_set.add(rk)
+                            refreshed_movies += 1
+                        except Exception:
+                            pass
+                    if mr.get("ts"):
+                        matched_timestamps.append(str(mr["ts"]))
+
+        all_show_items = []
+        show_by_imdb, show_by_tvdb, show_by_title = {}, {}, {}
+        leaves_raw_cache = {}
+        leaves_map_cache = {}
+        if (episode_rows or full_audit) and show_secs:
+            for sec_id in show_secs:
+                try:
+                    all_s = _http_json(
+                        f"http://127.0.0.1:32400/library/sections/{sec_id}/all?includeGuids=1",
+                        headers=hdrs,
+                        timeout=10,
+                    ) or {}
+                    for item in ((all_s.get("MediaContainer") or {}).get("Metadata") or []):
+                        rk = str(item.get("ratingKey") or "").strip()
+                        if not rk:
+                            continue
+                        all_show_items.append(item)
+                        for g in _extract_plex_guids(item):
+                            if g.startswith("imdb://"):
+                                show_by_imdb.setdefault(g[7:], rk)
+                            elif g.startswith("tvdb://"):
+                                show_by_tvdb.setdefault(g[7:], rk)
+                        t = str(item.get("title") or "").strip().lower()
+                        if t:
+                            show_by_title.setdefault(t, rk)
+                except Exception:
+                    pass
+
+            def _get_show_leaves(show_rk):
+                if show_rk not in leaves_raw_cache:
+                    leaf_list = []
+                    ep_by_se, ep_by_base = {}, {}
+                    try:
+                        leaves = _http_json(
+                            f"http://127.0.0.1:32400/library/metadata/{show_rk}/allLeaves",
+                            headers=hdrs,
+                            timeout=10,
+                        ) or {}
+                        for leaf in ((leaves.get("MediaContainer") or {}).get("Metadata") or []):
+                            ep_rk = str(leaf.get("ratingKey") or "").strip()
+                            if not ep_rk:
+                                continue
+                            leaf_list.append(leaf)
+                            p_idx = leaf.get("parentIndex")
+                            e_idx = leaf.get("index")
+                            if p_idx is not None and e_idx is not None:
+                                ep_by_se.setdefault((int(p_idx), int(e_idx)), ep_rk)
+                            for med in (leaf.get("Media") or []):
+                                for part in (med.get("Part") or []):
+                                    pf = str(part.get("file") or "").strip()
+                                    if pf:
+                                        ep_by_base.setdefault(os.path.basename(pf).lower(), ep_rk)
+                    except Exception:
+                        pass
+                    leaves_raw_cache[show_rk] = leaf_list
+                    leaves_map_cache[show_rk] = (ep_by_se, ep_by_base)
+                return leaves_raw_cache[show_rk], leaves_map_cache[show_rk]
+
+            for er in episode_rows:
+                show_rk = None
+                imdb_val = _norm_guid_token(er.get("imdbId"))
+                if imdb_val:
+                    imdb_tok = imdb_val if imdb_val.startswith("tt") else f"tt{imdb_val}"
+                    show_rk = show_by_imdb.get(imdb_tok)
+                if not show_rk and er.get("tvdbId"):
+                    show_rk = show_by_tvdb.get(str(er.get("tvdbId")).strip().lower())
+                if not show_rk and er.get("show_title"):
+                    show_rk = show_by_title.get(str(er.get("show_title")).strip().lower())
+                if not show_rk:
+                    continue
+
+                _, (ep_by_se, ep_by_base) = _get_show_leaves(show_rk)
+                ep_rk = None
+                if er.get("video_path"):
+                    ep_rk = ep_by_base.get(os.path.basename(str(er.get("video_path"))).lower())
+                if not ep_rk and er.get("season") is not None and er.get("episode") is not None:
+                    ep_rk = ep_by_se.get((int(er["season"]), int(er["episode"])))
+                if ep_rk:
+                    if ep_rk not in refreshed_set:
+                        try:
+                            _http_json(f"http://127.0.0.1:32400/library/metadata/{ep_rk}/refresh", headers=hdrs, method="PUT", timeout=8)
+                            refreshed_rks.append(ep_rk)
+                            refreshed_set.add(ep_rk)
+                            refreshed_episodes += 1
+                        except Exception:
+                            pass
+                    if er.get("ts"):
+                        matched_timestamps.append(str(er["ts"]))
+
+        if full_audit:
+            active_disk = disk_manager.get_active_disk()
+            audit_targets = []
+            for m_it in all_movie_items:
+                mrk = str(m_it.get("ratingKey") or "").strip()
+                if mrk and mrk not in refreshed_set:
+                    audit_targets.append(("movie", mrk))
+            for s_it in all_show_items:
+                srk = str(s_it.get("ratingKey") or "").strip()
+                if not srk:
+                    continue
+                leaves_list, _ = _get_show_leaves(srk)
+                for lf in leaves_list:
+                    erk = str(lf.get("ratingKey") or "").strip()
+                    if erk and erk not in refreshed_set:
+                        audit_targets.append(("episode", erk))
+
+            for kind, rk in audit_targets:
+                if rk in refreshed_set:
+                    continue
+                try:
+                    meta = _http_json(f"http://127.0.0.1:32400/library/metadata/{rk}", headers=hdrs, timeout=6) or {}
+                    item = ((meta.get("MediaContainer") or {}).get("Metadata") or [None])[0]
+                    if not isinstance(item, dict):
+                        continue
+                    need_refresh = False
+                    need_switch = False
+                    for med in (item.get("Media") or []):
+                        for part in (med.get("Part") or []):
+                            host_path = _map_plex_path_to_host(part.get("file"), active_disk=active_disk)
+                            disk_srts = _list_disk_sidecars(host_path)
+                            streams = [s for s in (part.get("Stream") or []) if int(s.get("streamType") or 0) == 3]
+                            plex_ext = [
+                                s for s in streams
+                                if (not s.get("providerTitle"))
+                                and str(s.get("key") or "").startswith("/library/streams/")
+                            ]
+                            plex_ondemand_sel = [s for s in streams if s.get("selected") and s.get("providerTitle")]
+                            if disk_srts and len(disk_srts) > len(plex_ext):
+                                need_refresh = True
+                            elif plex_ondemand_sel and plex_ext:
+                                need_switch = True
+                    if need_refresh:
+                        _http_json(f"http://127.0.0.1:32400/library/metadata/{rk}/refresh", headers=hdrs, method="PUT", timeout=8)
+                        refreshed_rks.append(rk)
+                        refreshed_set.add(rk)
+                        if kind == "movie":
+                            refreshed_movies += 1
+                        else:
+                            refreshed_episodes += 1
+                    elif need_switch and rk not in switch_candidate_rks:
+                        switch_candidate_rks.append(rk)
+                except Exception:
+                    pass
+
+        switched_streams = _prefer_local_external_subtitles_in_plex(refreshed_rks, hdrs, refresh_wait=refresh_wait)
+        clean_switch_cands = [rk for rk in switch_candidate_rks if rk not in refreshed_set]
+        if clean_switch_cands:
+            switched_streams += _prefer_local_external_subtitles_in_plex(clean_switch_cands, hdrs, refresh_wait=0)
+
+        if matched_timestamps:
+            max_ts = max(matched_timestamps)
+            if max_ts > str(st.get("last_plex_sub_sync_iso") or ""):
+                save_state({"last_plex_sub_sync_iso": max_ts})
+
+        if refreshed_movies or refreshed_episodes or switched_streams:
+            print(
+                f"🔄 [PlexSubSync] Refreshed {refreshed_movies} movie(s) & {refreshed_episodes} episode(s); "
+                f"switched {switched_streams} subtitle stream(s) to local external .srt."
+            )
+        return {
+            "status": "ok",
+            "refreshed_movies": refreshed_movies,
+            "refreshed_episodes": refreshed_episodes,
+            "switched_streams": switched_streams,
+        }
+    finally:
+        _plex_sub_sync_lock.release()
+
+
 def _wait_for_arr_online(base_url, api_key, max_wait=30.0, poll_interval=1.0):
     import radarr_sonarr_sync
     if not api_key:
@@ -584,9 +1238,8 @@ def run_archive_subtitle_scan_gen(force=False, poll_interval=5.0, max_wait=MAX_S
 
         yield "[*] Harici arşiv diski Bazarr altyazı bakımı için kontrol ediliyor...\n"
         if not disk_was_connected:
-            if os.name == "nt":
+            if disk_manager.wake_all_external_drives():
                 yield "[+] Harici arşiv diski uyandırılıyor...\n"
-                disk_manager.wake_all_external_drives()
                 wake_step = min(1.0, max(0.01, float(poll_interval)))
                 wake_deadline = time.time() + 8.0
                 while time.time() < wake_deadline:
@@ -732,9 +1385,44 @@ def run_archive_subtitle_scan_gen(force=False, poll_interval=5.0, max_wait=MAX_S
             if not fin3:
                 timed_out = True
 
+        # Wait for Bazarr's async jobs_queue (ffsubsync workers spawned by Stage 3 downloads) before restoring stub
+        if not timed_out and time.time() < deadline:
+            try:
+                queued_jobs = _get_active_bazarr_jobs(bazarr_key)
+            except Exception:
+                queued_jobs = []
+            if queued_jobs:
+                yield f"[*] Kuyruktaki Bazarr/ffsubsync senkronizasyon işlerinin bitmesi bekleniyor ({len(queued_jobs)} iş)...\n"
+            if not _wait_for_bazarr_jobs_queue(bazarr_key, deadline, poll_interval=poll_interval):
+                timed_out = True
+
+        # Stage 4: Catch-up ffsubsync for previously downloaded archive subtitles with score <= 96% that were never synced
+        if (not timed_out) and ((deadline - time.time()) > 60 or float(max_wait) < 60):
+            try:
+                catchup = _queue_unsynced_subtitles_in_bazarr(bazarr_key, max_batch=8)
+            except Exception:
+                catchup = []
+            if catchup:
+                yield f"[+] Aşama 4/4: Senkronize edilmemiş arşiv altyazıları hizalanıyor ({len(catchup)} öğe)...\n"
+                if not _wait_for_bazarr_jobs_queue(bazarr_key, deadline, poll_interval=poll_interval):
+                    timed_out = True
+
         if not timed_out and time.time() < deadline and (not available_tasks or "check_health" in available_tasks):
             try:
                 _trigger_bazarr_task(bazarr_key, "check_health")
+            except Exception:
+                pass
+
+        if "media_center_plex" in container_runtime.list_running_containers("media_center_"):
+            try:
+                sub_sync_res = sync_new_subtitles_to_plex(
+                    refresh_wait=min(2.5, max(0.05, float(poll_interval) * 2.0)),
+                    full_audit=True,
+                )
+                tot_ref = int(sub_sync_res.get("refreshed_movies", 0)) + int(sub_sync_res.get("refreshed_episodes", 0))
+                switched_cnt = int(sub_sync_res.get("switched_streams", 0))
+                if tot_ref > 0 or switched_cnt > 0:
+                    yield f"[*] Plex altyazı listesi güncellendi ({tot_ref} öğe yenilendi, {switched_cnt} yerel altyazı seçildi).\n"
             except Exception:
                 pass
 

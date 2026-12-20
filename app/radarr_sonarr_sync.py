@@ -39,6 +39,8 @@ def _default_state():
         "excluded_series": {},   # str(tvdb_id) -> {tvdb_id, imdb_id, title, year, reason, ts}
         "plex_guid_map": {},     # ratingKey -> {kind, tmdb, tvdb, imdb, title, year}
         "synced_watchlist": {},  # canonical_key -> {kind, tmdb, tvdb, imdb, plex_guid, title, year, in_plex, in_trakt}
+        "prefetched_seasons": {},   # f"{tvdb_id}:{season_num}" -> ts
+        "prefetched_episodes": {},  # f"{tvdb_id}:{season_num}:{ep_num}" -> ts
     }
 
 
@@ -52,18 +54,29 @@ def load_media_sync_state():
                 data = json.load(f)
             if isinstance(data, dict):
                 base["bootstrapped"] = bool(data.get("bootstrapped", False))
-                for k in ("known_movies", "known_series", "excluded_movies", "excluded_series", "plex_guid_map", "synced_watchlist"):
+                for k in (
+                    "known_movies",
+                    "known_series",
+                    "excluded_movies",
+                    "excluded_series",
+                    "plex_guid_map",
+                    "synced_watchlist",
+                    "prefetched_seasons",
+                    "prefetched_episodes",
+                ):
                     if isinstance(data.get(k), dict):
                         base[k] = data[k]
         except Exception:
             pass
+        base.setdefault("prefetched_seasons", {})
+        base.setdefault("prefetched_episodes", {})
         return base
 
 
 def save_media_sync_state(state):
     with _state_lock:
         try:
-            os.makedirs(RUN_DIR, exist_ok=True)
+            os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
             tmp = STATE_FILE + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(state, f, indent=2, ensure_ascii=False)

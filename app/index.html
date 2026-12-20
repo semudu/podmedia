@@ -19,7 +19,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/web/base.css?v=1.2.6">
+    <link rel="stylesheet" href="/web/base.css?v=1.2.8">
     <link rel="stylesheet" href="/web/v1_extensions.css?v=1.2.5">
 </head>
 <body>
@@ -32,7 +32,7 @@
                     <img class="logo-light" src="/web/logo-mark-light.png?v=1.2.1" alt="PodMedia">
                     <img class="logo-dark" src="/web/logo-mark-dark.png?v=1.2.1" alt="PodMedia">
                 </div>
-                <h1>PodMedia <span class="brand-ver" id="app-header-ver">v1.0.0</span></h1>
+                <h1>PodMedia</h1>
             </div>
             <nav class="nav-tabs" role="tablist">
                 <button class="nav-tab active" id="tab-overview" onclick="switchView('overview')" data-i18n="tabOverview">Ana Sayfa</button>
@@ -343,19 +343,19 @@
                     </label>
                 </div>
             </div>
-            <div class="service-row">
+            <div class="service-row" id="svc-row-bazarr" style="display: none;">
                 <div class="svc-left">
-                    <span class="svc-dot" id="dot-app-qbittorrent"></span>
+                    <span class="svc-dot" id="dot-app-bazarr"></span>
                     <div>
-                        <div class="svc-name">qBittorrent</div>
-                        <div class="svc-role" id="sub-app-qbittorrent">...</div>
+                        <div class="svc-name">Bazarr (Altyazı)</div>
+                        <div class="svc-role" id="sub-app-bazarr">...</div>
                     </div>
                 </div>
                 <div class="svc-right">
-                    <span class="svc-port">:8080</span>
-                    <a href="#" data-port="8080" target="_blank" class="btn btn-sm disabled-link" id="link-app-qbittorrent" data-i18n="openUi">Aç ↗</a>
+                    <span class="svc-port">:6767</span>
+                    <a href="#" data-port="6767" target="_blank" class="btn btn-sm disabled-link" id="link-app-bazarr" data-i18n="openUi">Aç ↗</a>
                     <label class="switch sm">
-                        <input type="checkbox" id="app-qbittorrent-toggle" onchange="triggerAction('toggle-app', 'qbittorrent')">
+                        <input type="checkbox" id="app-bazarr-toggle" onchange="triggerAction('toggle-app', 'bazarr')">
                         <span class="slider"></span>
                     </label>
                 </div>
@@ -379,6 +379,23 @@
             </div>
             <div class="service-row">
                 <div class="svc-left">
+                    <span class="svc-dot" id="dot-app-qbittorrent"></span>
+                    <div>
+                        <div class="svc-name">qBittorrent</div>
+                        <div class="svc-role" id="sub-app-qbittorrent">...</div>
+                    </div>
+                </div>
+                <div class="svc-right">
+                    <span class="svc-port">:8080</span>
+                    <a href="#" data-port="8080" target="_blank" class="btn btn-sm disabled-link" id="link-app-qbittorrent" data-i18n="openUi">Aç ↗</a>
+                    <label class="switch sm">
+                        <input type="checkbox" id="app-qbittorrent-toggle" onchange="triggerAction('toggle-app', 'qbittorrent')">
+                        <span class="slider"></span>
+                    </label>
+                </div>
+            </div>
+            <div class="service-row">
+                <div class="svc-left">
                     <span class="svc-dot" id="dot-app-flaresolverr"></span>
                     <div>
                         <div class="svc-name">FlareSolverr</div>
@@ -389,23 +406,6 @@
                     <span class="svc-port">:8191</span>
                     <label class="switch sm">
                         <input type="checkbox" id="app-flaresolverr-toggle" onchange="triggerAction('toggle-app', 'flaresolverr')">
-                        <span class="slider"></span>
-                    </label>
-                </div>
-            </div>
-            <div class="service-row" id="svc-row-bazarr" style="display: none;">
-                <div class="svc-left">
-                    <span class="svc-dot" id="dot-app-bazarr"></span>
-                    <div>
-                        <div class="svc-name">Bazarr (Altyazı)</div>
-                        <div class="svc-role" id="sub-app-bazarr">...</div>
-                    </div>
-                </div>
-                <div class="svc-right">
-                    <span class="svc-port">:6767</span>
-                    <a href="#" data-port="6767" target="_blank" class="btn btn-sm disabled-link" id="link-app-bazarr" data-i18n="openUi">Aç ↗</a>
-                    <label class="switch sm">
-                        <input type="checkbox" id="app-bazarr-toggle" onchange="triggerAction('toggle-app', 'bazarr')">
                         <span class="slider"></span>
                     </label>
                 </div>
@@ -489,6 +489,74 @@
             </div>
         </div>
 
+        <!-- System Maintenance & Manual Cleanup Tasks (Collapsed by Default) -->
+        <details class="panel-box settings-accordion" id="admin-maintenance-panel" ontoggle="if (this.open && window.PodMediaV1) PodMediaV1.fetchMaintenanceStatus();">
+            <summary>
+                <div class="settings-summary-left">
+                    <div class="panel-title">
+                        <svg class="ui-ico" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+                        <span data-i18n="maintPanelTitle">Bakım &amp; Temizlik</span>
+                    </div>
+                    <span class="settings-summary-sub" data-i18n="maintPanelSub">Arşiv temizliği, altyazı bakımı, watchlist dışlama ve müzik görevleri</span>
+                </div>
+                <span class="settings-chevron">▾</span>
+            </summary>
+            <div class="settings-body">
+                <div class="maint-list">
+                    <div class="maint-row" id="maint-row-watched">
+                        <div class="maint-info">
+                            <div class="maint-title" data-i18n="maintWatchedTitle">İzlenen &amp; Puanlanan İçerik Temizliği</div>
+                            <div class="eco-sub" data-i18n="maintWatchedDesc">İzlenen/puanlanan film ve dizi sezonlarını aktif politikaya göre temizler, Sonarr/Radarr'da unmonitor ve dışlama uygular.</div>
+                            <div class="eco-sub maint-meta" id="maint-meta-watched">...</div>
+                        </div>
+                        <div class="maint-actions">
+                            <button type="button" class="btn btn-sm" id="btn-maint-watched" onclick="PodMediaV1.runMaintenanceAction('watched-cleanup')" data-i18n="maintWatchedBtn">🧹 Şimdi Temizle</button>
+                        </div>
+                    </div>
+                    <div class="maint-row" id="maint-row-bazarr">
+                        <div class="maint-info">
+                            <div class="maint-title" data-i18n="maintBazarrTitle">Harici Arşiv Altyazı Bakımı</div>
+                            <div class="eco-sub" data-i18n="maintBazarrDesc">Gerekirse harici diski geçici uyandırır, eksik altyazıları indirip ffsubsync hizalaması yapar ve diski yeniden uyutur.</div>
+                            <div class="eco-sub maint-meta" id="bazarr-archive-meta">...</div>
+                        </div>
+                        <div class="maint-actions">
+                            <button type="button" class="btn btn-sm" id="btn-bazarr-archive-scan" onclick="PodMediaV1.runBazarrArchiveScanNow()" data-i18n="runBazarrArchiveScanBtn">🔍 Arşiv Altyazılarını Şimdi Tara</button>
+                        </div>
+                    </div>
+                    <div class="maint-row" id="maint-row-watchlist">
+                        <div class="maint-info">
+                            <div class="maint-title" data-i18n="maintWatchlistTitle">Watchlist &amp; Dışlama Eşitleme</div>
+                            <div class="eco-sub" data-i18n="maintWatchlistDesc">Plex / Trakt Watchlist ve Radarr / Sonarr hariç tutma listelerini eşitleyerek tekrar indirme döngülerini engeller.</div>
+                            <div class="eco-sub maint-meta" id="maint-meta-watchlist">...</div>
+                        </div>
+                        <div class="maint-actions">
+                            <button type="button" class="btn btn-sm" id="btn-maint-watchlist" onclick="PodMediaV1.runMaintenanceAction('watchlist-sync')" data-i18n="maintWatchlistBtn">🔄 Şimdi Eşitle</button>
+                        </div>
+                    </div>
+                    <div class="maint-row" id="maint-row-music-cleanup">
+                        <div class="maint-info">
+                            <div class="maint-title" data-i18n="maintMusicCleanupTitle">Müzik Puan &amp; Düşük Yıldız Temizliği</div>
+                            <div class="eco-sub" data-i18n="maintMusicCleanupDesc">Plexamp puanlarını ListenBrainz / Aurral ile eşitler, 2★ altı parçaları ve boş artık klasörleri temizler.</div>
+                            <div class="eco-sub maint-meta" id="maint-meta-music-cleanup">...</div>
+                        </div>
+                        <div class="maint-actions">
+                            <button type="button" class="btn btn-sm" id="btn-maint-music-cleanup" onclick="PodMediaV1.runMaintenanceAction('music-cleanup')" data-i18n="maintMusicCleanupBtn">🎵 Şimdi Temizle</button>
+                        </div>
+                    </div>
+                    <div class="maint-row" id="maint-row-music-discovery">
+                        <div class="maint-info">
+                            <div class="maint-title" data-i18n="maintMusicDiscTitle">Müzik Keşif Listesi İndirme</div>
+                            <div class="eco-sub" data-i18n="maintMusicDiscDesc">Aurral Discover Weekly Flow ve otomatik müzik öneri listelerini zamanlamayı beklemeden hemen tetikler.</div>
+                            <div class="eco-sub maint-meta" id="maint-meta-music-discovery">...</div>
+                        </div>
+                        <div class="maint-actions">
+                            <button type="button" class="btn btn-sm" id="btn-maint-music-discovery" onclick="PodMediaV1.runMaintenanceAction('music-discovery')" data-i18n="maintMusicDiscBtn">✨ Önerileri İndir</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </details>
+
         <!-- PodMedia App & Verified Container Updates (Collapsed by Default) -->
         <details class="panel-box settings-accordion" id="admin-updates-panel" ontoggle="if (this.open && window.PodMediaV1) PodMediaV1.refreshUpdatesPanel();">
             <summary>
@@ -532,258 +600,329 @@
             </div>
         </details>
 
-        <!-- Expert / Advanced Application & Service Settings (Collapsed by Default) -->
+        <!-- Everyday Preferences & Automation Settings (Collapsed by Default) -->
         <details class="panel-box settings-accordion" id="admin-settings-panel" ontoggle="if (this.open) loadSettings();">
             <summary>
                 <div class="settings-summary-left">
                     <div class="panel-title">
-                        <svg class="ui-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-                        <span data-i18n="settingsTitle">Gelişmiş Uygulama & Servis Ayarları</span>
+                        <svg class="ui-ico" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+                        <span data-i18n="settingsBasicTitle">Ayarlar</span>
                     </div>
-                    <span class="settings-summary-sub" data-i18n="settingsSummarySub">Otomasyon, hız limitleri, ağ, port ve servis ince ayarları</span>
+                    <span class="settings-summary-sub" data-i18n="settingsBasicSub">Film, dizi, altyazı, müzik ve disk otomasyonu tercihleri</span>
                 </div>
                 <span class="settings-chevron">▾</span>
             </summary>
-            <form class="settings-body" onsubmit="event.preventDefault(); saveSettings();">
+            <form class="settings-body" onsubmit="event.preventDefault(); saveSettings('basic');">
                 <div id="set-group-downloads-box">
-                <div class="settings-group-title" data-i18n="setGroupDownloads">İndirme, Hız & Kütüphane</div>
-                <div class="settings-grid">
-                    <div class="field">
-                        <label for="set-watched-action" data-i18n="lblWatchedAction">İzlenen İçerik Politikası</label>
-                        <select id="set-watched-action">
-                            <option value="keep" data-i18n="optWatchedKeep">Dosyayı koru (sadece izleme listesinden düş)</option>
-                            <option value="delete_after_rating" data-i18n="optWatchedRating">Puanlandıktan sonra diskten & izleme listesinden sil</option>
-                            <option value="delete_after_24h" data-i18n="optWatched24h">24 saat sonra diskten & izleme listesinden sil</option>
-                            <option value="delete_immediate" data-i18n="optWatchedImmediate">İzlendiğinde diskten & izleme listesinden sil</option>
-                        </select>
-                    </div>
-                    <div class="field">
-                        <label for="set-sync-minutes" data-i18n="lblSyncMinutes">Watchlist Eşitleme Aralığı (dk)</label>
-                        <input type="number" id="set-sync-minutes" min="1" max="180" value="5">
-                    </div>
-                    <div class="field">
-                        <label for="set-dl-limit" data-i18n="lblDlLimit">İndirme Hız Limiti (MB/s • 0: Sınırsız)</label>
-                        <input type="number" id="set-dl-limit" min="0" step="0.5" value="0">
-                    </div>
-                    <div class="field">
-                        <label for="set-up-limit" data-i18n="lblUpLimit">Yükleme / Seed Limiti (KB/s • 0: Sınırsız)</label>
-                        <input type="number" id="set-up-limit" min="0" step="10" value="0">
-                    </div>
-                    <div class="field-toggle" style="grid-column: 1 / -1;">
-                        <span data-i18n="lblAutoRename">Otomatik Dosya Temizleme ({tmdb}/{tvdb})</span>
-                        <label class="switch sm">
-                            <input type="checkbox" id="set-auto-rename" checked>
-                            <span class="slider"></span>
-                        </label>
-                    </div>
-                </div>
-                <div id="set-bazarr-config-grid" class="settings-grid" style="margin-top: 10px; display: none;">
-                    <div class="field">
-                        <label for="set-subtitle-languages" data-i18n="lblSubtitleLangs">Altyazı Dilleri (Bazarr • ISO Kodu)</label>
-                        <input type="text" id="set-subtitle-languages" placeholder="tr,en">
-                    </div>
-                    <div class="field">
-                        <label for="set-bazarr-subdl-key" data-i18n="lblBazarrSubdlKey">SubDL API Anahtarı (Opsiyonel)</label>
-                        <input type="password" id="set-bazarr-subdl-key" autocomplete="off" placeholder="subdl.com API key">
-                    </div>
-                    <div class="field">
-                        <label for="set-bazarr-os-user" data-i18n="lblBazarrOsUser">OpenSubtitles.com Kullanıcı (Opsiyonel)</label>
-                        <input type="text" id="set-bazarr-os-user" autocomplete="off" placeholder="username">
-                    </div>
-                    <div class="field">
-                        <label for="set-bazarr-os-pass" data-i18n="lblBazarrOsPass">OpenSubtitles.com Şifre (Opsiyonel)</label>
-                        <input type="password" id="set-bazarr-os-pass" autocomplete="off" placeholder="password">
-                    </div>
-                    <div class="field">
-                        <label for="set-bazarr-archive-schedule" data-i18n="lblBazarrArchiveSched">Harici Arşiv Altyazı Bakımı</label>
-                        <select id="set-bazarr-archive-schedule">
-                            <option value="off" data-i18n="optArchOff">Kapalı (Disk uykuda hiç taranmaz)</option>
-                            <option value="daily" data-i18n="optArchDaily">Günlük (Disk uyandır → Tara → Uyut)</option>
-                            <option value="every_3_days" data-i18n="optArch3Days">3 Günde Bir</option>
-                            <option value="weekly" data-i18n="optArchWeekly">Haftalık (Varsayılan • Önerilen)</option>
-                        </select>
-                    </div>
-                    <div class="field" style="justify-content: flex-end;">
-                        <div class="ver-mgmt-bar">
-                            <button type="button" class="btn btn-sm" id="btn-bazarr-archive-scan" onclick="PodMediaV1.runBazarrArchiveScanNow()" data-i18n="runBazarrArchiveScanBtn">🔍 Arşiv Altyazılarını Şimdi Tara</button>
-                            <span class="eco-sub" id="bazarr-archive-meta"></span>
+                    <div class="settings-group-title" data-i18n="setGroupCinemaAuto">Film &amp; Dizi Otomasyonu</div>
+                    <div class="settings-grid">
+                        <div class="field">
+                            <label for="set-watched-movie-action" data-i18n="lblWatchedMovieAction">İzlenen Filmler</label>
+                            <select id="set-watched-movie-action" onchange="PodMediaV1.syncDependentSettingsVisibility()">
+                                <option value="keep" data-i18n="optMovieKeep">Dosyayı koru (sadece izleme listesinden düş)</option>
+                                <option value="delete_after_rating" data-i18n="optMovieRating">Puanlandıktan sonra diskten &amp; izleme listesinden sil</option>
+                                <option value="delete_after_24h" data-i18n="optMovie24h">24 saat sonra diskten &amp; izleme listesinden sil</option>
+                                <option value="delete_immediate" data-i18n="optMovieImmediate">İzlendiğinde diskten &amp; izleme listesinden sil</option>
+                            </select>
+                        </div>
+                        <div class="field" id="set-field-movie-keep-rating">
+                            <label for="set-movie-keep-rating" data-i18n="lblMovieKeepRating">Favori Film Koruma Eşiği</label>
+                            <select id="set-movie-keep-rating">
+                                <option value="10" data-i18n="optKeep5Star">5★ (10/10) verilenleri silme, arşivde tut</option>
+                                <option value="9" data-i18n="optKeep45Star">4.5★+ (9–10/10) verilenleri arşivde tut</option>
+                                <option value="8" data-i18n="optKeep4Star">4★+ (8–10/10) verilenleri arşivde tut</option>
+                                <option value="0" data-i18n="optKeepNone">Kapalı (tüm izlenen filmleri temizle)</option>
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="set-watched-tv-action" data-i18n="lblWatchedTvAction">İzlenen Diziler</label>
+                            <select id="set-watched-tv-action">
+                                <option value="keep" data-i18n="optTvKeep">Dosyaları koru (biten diziyi izleme listesinden düş)</option>
+                                <option value="delete_season_after_rating" data-i18n="optTvSeasonRating">Sezon bitip puanlanınca sezonu sil &amp; unmonitor et</option>
+                                <option value="delete_episode_after_24h" data-i18n="optTvEp24h">İzlenen bölümü 24 saat sonra sil (puan beklemeden)</option>
+                                <option value="delete_episode_immediate" data-i18n="optTvEpImmediate">İzlenen bölümü hemen sil (puan beklemeden)</option>
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="set-tv-download-strategy" data-i18n="lblTvDownloadStrategy">Yeni Dizi İndirme Stratejisi</label>
+                            <select id="set-tv-download-strategy" onchange="PodMediaV1.syncDependentSettingsVisibility()">
+                                <option value="first_season_progressive" data-i18n="optTvStratS1Prog">1. Sezon + İzledikçe Sonraki Sezonu Getir (Önerilen)</option>
+                                <option value="pilot_progressive" data-i18n="optTvStratPilotProg">Sadece 1. Bölüm + İzledikçe Sıradaki Bölümleri Getir</option>
+                                <option value="first_season" data-i18n="optTvStratFirstSeason">Sadece 1. Sezonu İndir</option>
+                                <option value="all" data-i18n="optTvStratAll">Tüm Sezonları İndir</option>
+                            </select>
+                        </div>
+                        <div class="field" id="set-field-tv-prefetch-buffer" style="grid-column: 1 / -1; display: none;">
+                            <label for="set-tv-prefetch-buffer" data-i18n="lblTvPrefetchBuffer">Önde Hazır Tutulacak Bölüm Sayısı (Tampon • 1–10)</label>
+                            <input type="number" id="set-tv-prefetch-buffer" min="1" max="10" value="3">
                         </div>
                     </div>
-                    <div class="eco-sub" style="grid-column: 1 / -1;" data-i18n="bazarrFreeProvidersNote">Dahili ücretsiz/şifresiz altyazı kaynakları, ffsubsync ses senkronizasyonu ve Subzero temizliği Bazarr açılırken otomatik etkinleştirilir.</div>
-                </div>
                 </div>
 
-                <div class="settings-group-title" id="set-network-group-title" data-i18n="setGroupNetwork">Plex, Trakt & Ağ</div>
-                <div class="settings-grid">
-                    <div class="field" id="set-field-plex-ip">
-                        <label for="set-plex-ip" data-i18n="lblPlexIp">Plex Ağ Adresi (Advertise IP)</label>
-                        <input type="text" id="set-plex-ip" placeholder="http://192.168.1.x:32400">
-                    </div>
-                    <div class="field" id="set-field-plex-host">
-                        <label for="set-plex-host" data-i18n="lblPlexHost">Plex Sunucu Adı</label>
-                        <input type="text" id="set-plex-host" placeholder="podmedia">
-                    </div>
-                    <div class="field" id="set-field-jellyfin-user" style="display: none;">
-                        <label for="set-jellyfin-user" data-i18n="lblJellyfinUser">Jellyfin Yönetici Kullanıcı Adı</label>
-                        <input type="text" id="set-jellyfin-user" placeholder="admin">
-                    </div>
-                    <div class="field" id="set-field-jellyfin-pass" style="display: none;">
-                        <label for="set-jellyfin-pass" data-i18n="lblJellyfinPass">Jellyfin Yönetici Şifresi (İlk Kurulum)</label>
-                        <input type="password" id="set-jellyfin-pass" autocomplete="off" placeholder="podmedia">
-                    </div>
-                    <div class="field">
-                        <label for="set-allowed-hosts" data-i18n="lblAllowedHosts">Yerel Ağ Erişimi (Allowed Hosts)</label>
-                        <input type="text" id="set-allowed-hosts" placeholder="localhost,127.0.0.1,*.local,192.168.1.x">
-                    </div>
-                    <div class="field">
-                        <label for="set-tz" data-i18n="lblTimezone">Saat Dilimi (TZ)</label>
-                        <input type="text" id="set-tz" placeholder="UTC">
-                    </div>
-                    <div class="field" id="trakt-threshold-field" style="display: none;">
-                        <label for="set-trakt-threshold" data-i18n="lblTraktThreshold">Trakt İzlenmiş Sayma Eşiği (%)</label>
-                        <input type="number" id="set-trakt-threshold" min="50" max="99" value="80">
-                    </div>
-                    <div class="field-toggle" id="trakt-ratings-field" style="display: none; align-self: end;">
-                        <span data-i18n="lblTraktRatings">Trakt Yıldız Puanı Eşitleme</span>
-                        <label class="switch sm">
-                            <input type="checkbox" id="set-trakt-ratings" checked>
-                            <span class="slider"></span>
-                        </label>
-                    </div>
-                    <div class="field-toggle" id="trakt-watched-field" style="display: none; grid-column: 1 / -1;">
-                        <span data-i18n="lblTraktWatched">Trakt İzlenme Geçmişi Eşitleme</span>
-                        <label class="switch sm">
-                            <input type="checkbox" id="set-trakt-watched" checked>
-                            <span class="slider"></span>
-                        </label>
+                <div id="set-bazarr-prefs-box" style="display: none;">
+                    <div class="settings-group-title" data-i18n="setGroupSubtitles">Altyazı (Bazarr)</div>
+                    <div class="settings-grid">
+                        <div class="field">
+                            <label for="set-subtitle-languages" data-i18n="lblSubtitleLangs">Altyazı Dilleri (Bazarr • ISO Kodu)</label>
+                            <input type="text" id="set-subtitle-languages" placeholder="tr,en">
+                        </div>
+                        <div class="field">
+                            <label for="set-bazarr-archive-schedule" data-i18n="lblBazarrArchiveSched">Harici Arşiv Altyazı Bakımı</label>
+                            <select id="set-bazarr-archive-schedule">
+                                <option value="off" data-i18n="optArchOff">Kapalı (Disk uykuda hiç taranmaz)</option>
+                                <option value="daily" data-i18n="optArchDaily">Günlük (Disk uyandır → Tara → Uyut)</option>
+                                <option value="every_3_days" data-i18n="optArch3Days">3 Günde Bir</option>
+                                <option value="weekly" data-i18n="optArchWeekly">Haftalık (Varsayılan • Önerilen)</option>
+                            </select>
+                        </div>
+                        <div class="eco-sub" style="grid-column: 1 / -1;" data-i18n="bazarrFreeProvidersNote">Dahili ücretsiz/şifresiz altyazı kaynakları, ffsubsync ses senkronizasyonu ve Subzero temizliği Bazarr açılırken otomatik etkinleştirilir.</div>
                     </div>
                 </div>
 
                 <div id="set-group-music-box">
-                <div class="settings-group-title" data-i18n="setGroupMusic">Müzik & Slskd</div>
-                <div class="settings-grid">
-                    <div class="field" id="slskd-user-field">
-                        <label for="set-slskd-user" data-i18n="lblSlskdUser">Soulseek (Slskd) Kullanıcı Adı</label>
-                        <input type="text" id="set-slskd-user" placeholder="slsk_user">
+                    <div class="settings-group-title" data-i18n="setGroupMusicPrefs">Müzik &amp; Keşif</div>
+                    <div class="settings-grid">
+                        <div class="field-toggle" id="set-row-plexamp-dislike" style="grid-column: 1 / -1;">
+                            <span data-i18n="lblDeleteDislikedMusic">Plexamp 2★ Altı (👎 / &lt; 2★) Parçaları Otomatik Sil &amp; Dışla</span>
+                            <label class="switch sm">
+                                <input type="checkbox" id="set-delete-disliked-music" checked>
+                                <span class="slider"></span>
+                            </label>
+                        </div>
+                        <div class="field-toggle" id="set-row-plexamp-ratings" style="grid-column: 1 / -1;">
+                            <span data-i18n="lblSyncMusicRatings">Plexamp Puanlarını Önerilere Yansıt (≥4★ Favori/Love · &lt;2★ Hate/Dışla)</span>
+                            <label class="switch sm">
+                                <input type="checkbox" id="set-sync-music-ratings" checked>
+                                <span class="slider"></span>
+                            </label>
+                        </div>
+                        <div class="field">
+                            <label for="set-music-discovery-schedule" data-i18n="lblMusicDiscoverySched">Öneri Listelerini Otomatik İndirme Sıklığı</label>
+                            <select id="set-music-discovery-schedule">
+                                <option value="off" data-i18n="optDiscOff">Kapalı (Yalnızca manuel)</option>
+                                <option value="daily" data-i18n="optDiscDaily">Günlük</option>
+                                <option value="weekly" data-i18n="optDiscWeekly">Haftalık (Varsayılan)</option>
+                                <option value="biweekly" data-i18n="optDiscBiweekly">2 Haftada Bir</option>
+                                <option value="monthly" data-i18n="optDiscMonthly">Aylık</option>
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="set-music-discovery-size" data-i18n="lblMusicDiscoverySize">Öneri Listesi Parça Sayısı</label>
+                            <input type="number" id="set-music-discovery-size" min="5" max="50" value="20">
+                        </div>
+                        <div class="field-toggle" style="grid-column: 1 / -1;">
+                            <span data-i18n="lblMusicStartSlskd">Müzik Modunda Slskd'yi (FLAC) de Başlat</span>
+                            <label class="switch sm">
+                                <input type="checkbox" id="set-music-start-slskd" checked>
+                                <span class="slider"></span>
+                            </label>
+                        </div>
                     </div>
-                    <div class="field" id="slskd-port-field">
-                        <label for="set-slskd-port" data-i18n="lblSlskdPort">Slskd Dinleme Portu</label>
-                        <input type="number" id="set-slskd-port" min="1024" max="65535" value="50300">
-                    </div>
-                    <div class="field-toggle" id="slskd-share-field">
-                        <span data-i18n="lblSlskdShare">Slskd Müzik Paylaşımı (/music)</span>
-                        <label class="switch sm">
-                            <input type="checkbox" id="set-slskd-share" checked>
-                            <span class="slider"></span>
-                        </label>
-                    </div>
-                    <div class="field-toggle">
-                        <span data-i18n="lblMusicStartSlskd">Müzik Modunda Slskd'yi (FLAC) de Başlat</span>
-                        <label class="switch sm">
-                            <input type="checkbox" id="set-music-start-slskd" checked>
-                            <span class="slider"></span>
-                        </label>
-                    </div>
-                    <div class="field-toggle" id="set-row-plexamp-dislike" style="grid-column: 1 / -1;">
-                        <span data-i18n="lblDeleteDislikedMusic">Plexamp 2★ Altı (👎 / &lt; 2★) Parçaları Otomatik Sil &amp; Dışla</span>
-                        <label class="switch sm">
-                            <input type="checkbox" id="set-delete-disliked-music" checked>
-                            <span class="slider"></span>
-                        </label>
-                    </div>
-                    <div class="field-toggle" id="set-row-plexamp-ratings" style="grid-column: 1 / -1;">
-                        <span data-i18n="lblSyncMusicRatings">Plexamp Puanlarını Önerilere Yansıt (≥4★ Favori/Love · &lt;2★ Hate/Dışla)</span>
-                        <label class="switch sm">
-                            <input type="checkbox" id="set-sync-music-ratings" checked>
-                            <span class="slider"></span>
-                        </label>
-                    </div>
-                    <div class="field">
-                        <label for="set-music-discovery-schedule" data-i18n="lblMusicDiscoverySched">Öneri Listelerini Otomatik İndirme Sıklığı</label>
-                        <select id="set-music-discovery-schedule">
-                            <option value="off" data-i18n="optDiscOff">Kapalı (Yalnızca manuel)</option>
-                            <option value="daily" data-i18n="optDiscDaily">Günlük</option>
-                            <option value="weekly" data-i18n="optDiscWeekly">Haftalık (Varsayılan)</option>
-                            <option value="biweekly" data-i18n="optDiscBiweekly">2 Haftada Bir</option>
-                            <option value="monthly" data-i18n="optDiscMonthly">Aylık</option>
-                        </select>
-                    </div>
-                    <div class="field">
-                        <label for="set-music-discovery-size" data-i18n="lblMusicDiscoverySize">Öneri Listesi Parça Sayısı</label>
-                        <input type="number" id="set-music-discovery-size" min="5" max="50" value="20">
-                    </div>
-                    <div class="field">
-                        <label for="set-aurral-user-key" data-i18n="lblAurralUserKey">Aurral Kullanıcı API Anahtarı (Favori &amp; Öneri Geri Bildirimi)</label>
-                        <input type="password" id="set-aurral-user-key" autocomplete="off" placeholder="Aurral → Settings → Account → API Key">
-                    </div>
-                    <div class="field">
-                        <label for="set-lb-token" data-i18n="lblLbToken">ListenBrainz User Token (Love / Hate Eşitleme)</label>
-                        <input type="password" id="set-lb-token" autocomplete="off" placeholder="listenbrainz.org/settings/">
-                    </div>
-                </div>
                 </div>
 
-                <div class="settings-group-title" data-i18n="setGroupSystem">Sistem & Modüller</div>
-                <div class="settings-grid">
-                    <div class="field">
-                        <label for="set-media-server" data-i18n="lblMediaServer">Medya Sunucusu</label>
-                        <select id="set-media-server" onchange="PodMediaV1.syncDependentSettingsVisibility()">
-                            <option value="jellyfin" data-i18n="optJellyfin">Jellyfin (Ücretsiz / Açık Kaynak)</option>
-                            <option value="plex">Plex Media Server</option>
-                        </select>
+                <div id="set-group-disk-speed-box">
+                    <div class="settings-group-title" data-i18n="setGroupDiskSpeed">Disk &amp; Hız Limitleri</div>
+                    <div class="settings-grid">
+                        <div class="field" style="grid-column: 1 / -1;">
+                            <label for="set-disk-wake-policy" data-i18n="lblDiskWakePolicy">Harici Disk Uyandırma Politikası</label>
+                            <select id="set-disk-wake-policy">
+                                <option value="media_only" data-i18n="optWakeMediaOnly">Yalnızca Film/Dizi servisleri başlarken (Önerilen)</option>
+                                <option value="manual" data-i18n="optWakeManual">Yalnızca manuel uyandır (Müzik 0 RPM)</option>
+                                <option value="always" data-i18n="optWakeAlways">PodMedia açılır açılmaz uyandır</option>
+                            </select>
+                        </div>
+                        <div class="field" id="set-field-dl-limit">
+                            <label for="set-dl-limit" data-i18n="lblDlLimit">İndirme Hız Limiti (MB/s • 0: Sınırsız)</label>
+                            <input type="number" id="set-dl-limit" min="0" step="0.5" value="0">
+                        </div>
+                        <div class="field" id="set-field-up-limit">
+                            <label for="set-up-limit" data-i18n="lblUpLimit">Yükleme / Seed Limiti (KB/s • 0: Sınırsız)</label>
+                            <input type="number" id="set-up-limit" min="0" step="10" value="0">
+                        </div>
                     </div>
-                    <div class="field">
-                        <label for="set-runtime" data-i18n="lblRuntime">Konteyner Motoru</label>
-                        <select id="set-runtime">
-                            <option value="auto" data-i18n="optRuntimeAuto">Otomatik (Podman / Docker)</option>
-                            <option value="podman">Podman</option>
-                            <option value="docker">Docker</option>
-                        </select>
+                </div>
+
+                <div class="settings-footer" style="justify-content: flex-end;">
+                    <div class="settings-actions">
+                        <span class="settings-msg" id="settings-save-msg"></span>
+                        <button type="submit" class="btn btn-primary" id="btn-save-settings" data-i18n="saveSettingsBtn">Kaydet</button>
                     </div>
-                    <div id="set-ms-switch-note" class="eco-sub" style="display:none;grid-column:1 / -1;padding:8px 10px;border-radius:8px;background:var(--amber-soft);color:var(--amber);border:1px solid var(--amber-border);"></div>
-                    <div class="field">
-                        <label for="set-server-port" data-i18n="lblPort">PodMedia Panel Portu</label>
-                        <input type="number" id="set-server-port" min="1024" max="65535" value="3000">
+                </div>
+            </form>
+        </details>
+
+        <!-- Expert / Advanced Application & Integration Settings (Collapsed by Default) -->
+        <details class="panel-box settings-accordion" id="admin-advanced-panel" ontoggle="if (this.open) loadSettings();">
+            <summary>
+                <div class="settings-summary-left">
+                    <div class="panel-title">
+                        <svg class="ui-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                        <span data-i18n="settingsAdvTitle">Gelişmiş Ayarlar</span>
                     </div>
-                    <div class="field">
-                        <label for="set-disk-wake-policy" data-i18n="lblDiskWakePolicy">Harici Disk Uyandırma Politikası</label>
-                        <select id="set-disk-wake-policy">
-                            <option value="media_only" data-i18n="optWakeMediaOnly">Yalnızca Film/Dizi servisleri başlarken (Önerilen)</option>
-                            <option value="manual" data-i18n="optWakeManual">Yalnızca manuel uyandır (Müzik 0 RPM)</option>
-                            <option value="always" data-i18n="optWakeAlways">PodMedia açılır açılmaz uyandır</option>
-                        </select>
+                    <span class="settings-summary-sub" data-i18n="settingsAdvSub">Sistem modülleri, ağ/port yapılandırması ve harici API anahtarları</span>
+                </div>
+                <span class="settings-chevron">▾</span>
+            </summary>
+            <form class="settings-body" onsubmit="event.preventDefault(); saveSettings('advanced');">
+                <div>
+                    <div class="settings-group-title" data-i18n="setGroupSystem">Sistem &amp; Modüller</div>
+                    <div class="settings-grid">
+                        <div class="field">
+                            <label for="set-media-server" data-i18n="lblMediaServer">Medya Sunucusu</label>
+                            <select id="set-media-server" onchange="PodMediaV1.syncDependentSettingsVisibility()">
+                                <option value="jellyfin" data-i18n="optJellyfin">Jellyfin (Ücretsiz / Açık Kaynak)</option>
+                                <option value="plex">Plex Media Server</option>
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="set-runtime" data-i18n="lblRuntime">Konteyner Motoru</label>
+                            <select id="set-runtime">
+                                <option value="auto" data-i18n="optRuntimeAuto">Otomatik (Podman / Docker)</option>
+                                <option value="podman">Podman</option>
+                                <option value="docker">Docker</option>
+                            </select>
+                        </div>
+                        <div id="set-ms-switch-note" class="eco-sub" style="display:none;grid-column:1 / -1;padding:8px 10px;border-radius:8px;background:var(--amber-soft);color:var(--amber);border:1px solid var(--amber-border);"></div>
+                        <div class="field-toggle">
+                            <span data-i18n="lblModDownloads">İndirme Otomasyonu (Radarr, Sonarr, Prowlarr, qBittorrent)</span>
+                            <label class="switch sm"><input type="checkbox" id="set-enable-downloads" checked onchange="PodMediaV1.syncDependentSettingsVisibility()"><span class="slider"></span></label>
+                        </div>
+                        <div class="field-toggle">
+                            <span data-i18n="lblModMusic">Müzik Paketi (Aurral &amp; Slskd)</span>
+                            <label class="switch sm"><input type="checkbox" id="set-enable-music" onchange="PodMediaV1.syncDependentSettingsVisibility()"><span class="slider"></span></label>
+                        </div>
+                        <div class="field-toggle" id="set-row-bazarr">
+                            <span data-i18n="lblModBazarr">Otomatik Altyazı (Bazarr)</span>
+                            <label class="switch sm"><input type="checkbox" id="set-enable-bazarr" onchange="PodMediaV1.syncDependentSettingsVisibility()"><span class="slider"></span></label>
+                        </div>
+                        <div class="field-toggle" id="set-row-vpn">
+                            <span data-i18n="lblModVpn">VPN Yan Konteyneri (Gluetun)</span>
+                            <label class="switch sm"><input type="checkbox" id="set-enable-vpn"><span class="slider"></span></label>
+                        </div>
+                        <div class="field-toggle" id="set-row-jellyseerr" style="display: none;">
+                            <span data-i18n="lblModJellyseerr">İstek Portalı (Jellyseerr — Jellyfin)</span>
+                            <label class="switch sm"><input type="checkbox" id="set-enable-jellyseerr"><span class="slider"></span></label>
+                        </div>
+                        <div class="field-toggle" style="grid-column: 1 / -1;">
+                            <span data-i18n="lblIdleExit">Boşta Tamamen Kapan (Tüm modlar durunca çık)</span>
+                            <label class="switch sm"><input type="checkbox" id="set-idle-exit"><span class="slider"></span></label>
+                        </div>
                     </div>
-                    <div class="field-toggle">
-                        <span data-i18n="lblModDownloads">İndirme Otomasyonu (Radarr, Sonarr, Prowlarr, qBittorrent)</span>
-                        <label class="switch sm"><input type="checkbox" id="set-enable-downloads" checked onchange="PodMediaV1.syncDependentSettingsVisibility()"><span class="slider"></span></label>
+                </div>
+
+                <div>
+                    <div class="settings-group-title" data-i18n="setGroupNetworkAdv">Ağ, Port &amp; Dosya Kuralları</div>
+                    <div class="settings-grid">
+                        <div class="field">
+                            <label for="set-server-port" data-i18n="lblPort">PodMedia Panel Portu</label>
+                            <input type="number" id="set-server-port" min="1024" max="65535" value="3000">
+                        </div>
+                        <div class="field">
+                            <label for="set-tz" data-i18n="lblTimezone">Saat Dilimi (TZ)</label>
+                            <input type="text" id="set-tz" placeholder="UTC">
+                        </div>
+                        <div class="field" id="set-field-plex-ip">
+                            <label for="set-plex-ip" data-i18n="lblPlexIp">Plex Ağ Adresi (Advertise IP)</label>
+                            <input type="text" id="set-plex-ip" placeholder="http://192.168.1.x:32400">
+                        </div>
+                        <div class="field" id="set-field-plex-host">
+                            <label for="set-plex-host" data-i18n="lblPlexHost">Plex Sunucu Adı</label>
+                            <input type="text" id="set-plex-host" placeholder="podmedia">
+                        </div>
+                        <div class="field" id="set-field-jellyfin-user" style="display: none;">
+                            <label for="set-jellyfin-user" data-i18n="lblJellyfinUser">Jellyfin Yönetici Kullanıcı Adı</label>
+                            <input type="text" id="set-jellyfin-user" placeholder="admin">
+                        </div>
+                        <div class="field" id="set-field-jellyfin-pass" style="display: none;">
+                            <label for="set-jellyfin-pass" data-i18n="lblJellyfinPass">Jellyfin Yönetici Şifresi (İlk Kurulum)</label>
+                            <input type="password" id="set-jellyfin-pass" autocomplete="off" placeholder="podmedia">
+                        </div>
+                        <div class="field">
+                            <label for="set-allowed-hosts" data-i18n="lblAllowedHosts">Yerel Ağ Erişimi (Allowed Hosts)</label>
+                            <input type="text" id="set-allowed-hosts" placeholder="localhost,127.0.0.1,*.local,192.168.1.x">
+                        </div>
+                        <div class="field" id="set-field-sync-minutes">
+                            <label for="set-sync-minutes" data-i18n="lblSyncMinutes">Watchlist Eşitleme Aralığı (dk)</label>
+                            <input type="number" id="set-sync-minutes" min="1" max="180" value="5">
+                        </div>
+                        <div class="field-toggle" id="set-field-auto-rename" style="grid-column: 1 / -1;">
+                            <span data-i18n="lblAutoRename">Otomatik Dosya Temizleme ({tmdb}/{tvdb})</span>
+                            <label class="switch sm">
+                                <input type="checkbox" id="set-auto-rename" checked>
+                                <span class="slider"></span>
+                            </label>
+                        </div>
                     </div>
-                    <div class="field-toggle">
-                        <span data-i18n="lblModMusic">Müzik Paketi (Aurral & Slskd)</span>
-                        <label class="switch sm"><input type="checkbox" id="set-enable-music" onchange="PodMediaV1.syncDependentSettingsVisibility()"><span class="slider"></span></label>
+                </div>
+
+                <div id="set-group-integrations-box">
+                    <div class="settings-group-title" data-i18n="setGroupIntegrations">Hesaplar &amp; API Anahtarları</div>
+                    <div id="set-trakt-adv-grid" class="settings-grid" style="display: none;">
+                        <div class="field" id="trakt-threshold-field" style="display: none;">
+                            <label for="set-trakt-threshold" data-i18n="lblTraktThreshold">Trakt İzlenmiş Sayma Eşiği (%)</label>
+                            <input type="number" id="set-trakt-threshold" min="50" max="99" value="80">
+                        </div>
+                        <div class="field-toggle" id="trakt-ratings-field" style="display: none; align-self: end;">
+                            <span data-i18n="lblTraktRatings">Trakt Yıldız Puanı Eşitleme</span>
+                            <label class="switch sm">
+                                <input type="checkbox" id="set-trakt-ratings" checked>
+                                <span class="slider"></span>
+                            </label>
+                        </div>
+                        <div class="field-toggle" id="trakt-watched-field" style="display: none; grid-column: 1 / -1;">
+                            <span data-i18n="lblTraktWatched">Trakt İzlenme Geçmişi Eşitleme</span>
+                            <label class="switch sm">
+                                <input type="checkbox" id="set-trakt-watched" checked>
+                                <span class="slider"></span>
+                            </label>
+                        </div>
                     </div>
-                    <div class="field-toggle" id="set-row-bazarr">
-                        <span data-i18n="lblModBazarr">Otomatik Altyazı (Bazarr)</span>
-                        <label class="switch sm"><input type="checkbox" id="set-enable-bazarr" onchange="PodMediaV1.syncDependentSettingsVisibility()"><span class="slider"></span></label>
+                    <div id="set-bazarr-creds-grid" class="settings-grid" style="margin-top: 10px; display: none;">
+                        <div class="field" style="grid-column: 1 / -1;">
+                            <label for="set-bazarr-subdl-key" data-i18n="lblBazarrSubdlKey">SubDL API Anahtarı (Opsiyonel)</label>
+                            <input type="password" id="set-bazarr-subdl-key" autocomplete="off" placeholder="subdl.com API key">
+                        </div>
+                        <div class="field">
+                            <label for="set-bazarr-os-user" data-i18n="lblBazarrOsUser">OpenSubtitles.com Kullanıcı (Opsiyonel)</label>
+                            <input type="text" id="set-bazarr-os-user" autocomplete="off" placeholder="username">
+                        </div>
+                        <div class="field">
+                            <label for="set-bazarr-os-pass" data-i18n="lblBazarrOsPass">OpenSubtitles.com Şifre (Opsiyonel)</label>
+                            <input type="password" id="set-bazarr-os-pass" autocomplete="off" placeholder="password">
+                        </div>
                     </div>
-                    <div class="field-toggle" id="set-row-vpn">
-                        <span data-i18n="lblModVpn">VPN Yan Konteyneri (Gluetun)</span>
-                        <label class="switch sm"><input type="checkbox" id="set-enable-vpn"><span class="slider"></span></label>
-                    </div>
-                    <div class="field-toggle" id="set-row-jellyseerr" style="display: none;">
-                        <span data-i18n="lblModJellyseerr">İstek Portalı (Jellyseerr — Jellyfin)</span>
-                        <label class="switch sm"><input type="checkbox" id="set-enable-jellyseerr"><span class="slider"></span></label>
-                    </div>
-                    <div class="field-toggle" style="grid-column: 1 / -1;">
-                        <span data-i18n="lblIdleExit">Boşta Tamamen Kapan (Tüm modlar durunca çık)</span>
-                        <label class="switch sm"><input type="checkbox" id="set-idle-exit"><span class="slider"></span></label>
+                    <div id="set-music-adv-grid" class="settings-grid" style="margin-top: 10px;">
+                        <div class="field">
+                            <label for="set-aurral-user-key" data-i18n="lblAurralUserKey">Aurral Kullanıcı API Anahtarı (Favori &amp; Öneri Geri Bildirimi)</label>
+                            <input type="password" id="set-aurral-user-key" autocomplete="off" placeholder="Aurral → Settings → Account → API Key">
+                        </div>
+                        <div class="field">
+                            <label for="set-lb-token" data-i18n="lblLbToken">ListenBrainz User Token (Love / Hate Eşitleme)</label>
+                            <input type="password" id="set-lb-token" autocomplete="off" placeholder="listenbrainz.org/settings/">
+                        </div>
+                        <div class="field" id="slskd-user-field">
+                            <label for="set-slskd-user" data-i18n="lblSlskdUser">Soulseek (Slskd) Kullanıcı Adı</label>
+                            <input type="text" id="set-slskd-user" placeholder="slsk_user">
+                        </div>
+                        <div class="field" id="slskd-port-field">
+                            <label for="set-slskd-port" data-i18n="lblSlskdPort">Slskd Dinleme Portu</label>
+                            <input type="number" id="set-slskd-port" min="1024" max="65535" value="50300">
+                        </div>
+                        <div class="field-toggle" id="slskd-share-field" style="grid-column: 1 / -1;">
+                            <span data-i18n="lblSlskdShare">Slskd Müzik Paylaşımı (/music)</span>
+                            <label class="switch sm">
+                                <input type="checkbox" id="set-slskd-share" checked>
+                                <span class="slider"></span>
+                            </label>
+                        </div>
                     </div>
                 </div>
 
                 <div class="settings-footer">
                     <button type="button" class="btn" id="btn-reset-settings" onclick="resetSettingsToDefaults()" data-i18n="resetSettingsBtn">↺ Varsayılanlara Sıfırla</button>
                     <div class="settings-actions">
-                        <span class="settings-msg" id="settings-save-msg"></span>
-                        <button type="submit" class="btn btn-primary" id="btn-save-settings" data-i18n="saveSettingsBtn">Kaydet</button>
+                        <span class="settings-msg" id="advanced-save-msg"></span>
+                        <button type="submit" class="btn btn-primary" id="btn-save-advanced" data-i18n="saveSettingsBtn">Kaydet</button>
                     </div>
                 </div>
             </form>
@@ -956,8 +1095,37 @@
                 syncedLong: '✓ Eşitlendi',
                 moveToDisk: 'Diske Aktar',
                 adminSystemTitle: 'Sistem & Disk Yönetimi',
-                settingsTitle: 'Gelişmiş Uygulama & Servis Ayarları',
-                settingsSummarySub: 'Otomasyon, hız limitleri, ağ, port ve servis ince ayarları',
+                settingsBasicTitle: 'Ayarlar',
+                settingsBasicSub: 'Film, dizi, altyazı, müzik ve disk otomasyonu tercihleri',
+                settingsAdvTitle: 'Gelişmiş Ayarlar',
+                settingsAdvSub: 'Sistem modülleri, ağ/port yapılandırması ve harici API anahtarları',
+                setGroupCinemaAuto: 'Film & Dizi Otomasyonu',
+                setGroupSubtitles: 'Altyazı (Bazarr)',
+                setGroupMusicPrefs: 'Müzik & Keşif',
+                setGroupDiskSpeed: 'Disk & Hız Limitleri',
+                setGroupNetworkAdv: 'Ağ, Port & Dosya Kuralları',
+                setGroupIntegrations: 'Hesaplar & API Anahtarları',
+                lblWatchedMovieAction: 'İzlenen Filmler',
+                optMovieKeep: 'Dosyayı koru (sadece izleme listesinden düş)',
+                optMovieRating: 'Puanlandıktan sonra diskten & izleme listesinden sil',
+                optMovie24h: '24 saat sonra diskten & izleme listesinden sil',
+                optMovieImmediate: 'İzlendiğinde diskten & izleme listesinden sil',
+                lblMovieKeepRating: 'Favori Film Koruma Eşiği',
+                optKeep5Star: '5★ (10/10) verilenleri silme, arşivde tut',
+                optKeep45Star: '4.5★+ (9–10/10) verilenleri arşivde tut',
+                optKeep4Star: '4★+ (8–10/10) verilenleri arşivde tut',
+                optKeepNone: 'Kapalı (tüm izlenen filmleri temizle)',
+                lblWatchedTvAction: 'İzlenen Diziler',
+                optTvKeep: 'Dosyaları koru (biten diziyi izleme listesinden düş)',
+                optTvSeasonRating: 'Sezon bitip puanlanınca sezonu sil & unmonitor et',
+                optTvEp24h: 'İzlenen bölümü 24 saat sonra sil (puan beklemeden)',
+                optTvEpImmediate: 'İzlenen bölümü hemen sil (puan beklemeden)',
+                lblTvDownloadStrategy: 'Yeni Dizi İndirme Stratejisi',
+                optTvStratS1Prog: '1. Sezon + İzledikçe Sonraki Sezonu Getir (Önerilen)',
+                optTvStratPilotProg: 'Sadece 1. Bölüm + İzledikçe Sıradaki Bölümleri Getir',
+                optTvStratFirstSeason: 'Sadece 1. Sezonu İndir',
+                optTvStratAll: 'Tüm Sezonları İndir',
+                lblTvPrefetchBuffer: 'Önde Hazır Tutulacak Bölüm Sayısı (Tampon • 1–10)',
                 setGroupDownloads: 'İndirme, Hız & Kütüphane',
                 setGroupNetwork: 'Plex, Trakt & Ağ',
                 setGroupMusic: 'Müzik & Slskd',
@@ -981,6 +1149,22 @@
                 optArch3Days: '3 Günde Bir',
                 optArchWeekly: 'Haftalık (Varsayılan • Önerilen)',
                 runBazarrArchiveScanBtn: '🔍 Arşiv Altyazılarını Şimdi Tara',
+                maintPanelTitle: 'Bakım & Temizlik',
+                maintPanelSub: 'Arşiv temizliği, altyazı bakımı, watchlist dışlama ve müzik görevleri',
+                maintWatchedTitle: 'İzlenen & Puanlanan İçerik Temizliği',
+                maintWatchedDesc: "İzlenen/puanlanan film ve dizi sezonlarını aktif politikaya göre temizler, Sonarr/Radarr'da unmonitor ve dışlama uygular.",
+                maintWatchedBtn: '🧹 Şimdi Temizle',
+                maintBazarrTitle: 'Harici Arşiv Altyazı Bakımı',
+                maintBazarrDesc: 'Gerekirse harici diski geçici uyandırır, eksik altyazıları indirip ffsubsync hizalaması yapar ve diski yeniden uyutur.',
+                maintWatchlistTitle: 'Watchlist & Dışlama Eşitleme',
+                maintWatchlistDesc: 'Plex / Trakt Watchlist ve Radarr / Sonarr hariç tutma listelerini eşitleyerek tekrar indirme döngülerini engeller.',
+                maintWatchlistBtn: '🔄 Şimdi Eşitle',
+                maintMusicCleanupTitle: 'Müzik Puan & Düşük Yıldız Temizliği',
+                maintMusicCleanupDesc: 'Plexamp puanlarını ListenBrainz / Aurral ile eşitler, 2★ altı parçaları ve boş artık klasörleri temizler.',
+                maintMusicCleanupBtn: '🎵 Şimdi Temizle',
+                maintMusicDiscTitle: 'Müzik Keşif Listesi İndirme',
+                maintMusicDiscDesc: 'Aurral Discover Weekly Flow ve otomatik müzik öneri listelerini zamanlamayı beklemeden hemen tetikler.',
+                maintMusicDiscBtn: '✨ Önerileri İndir',
                 logsBtn: 'Loglar ↗',
                 actionDone: 'Tamamlandı',
                 bazarrFreeProvidersNote: 'Dahili ücretsiz/şifresiz altyazı kaynakları, ffsubsync ses senkronizasyonu ve Subzero temizliği Bazarr açılırken otomatik etkinleştirilir.',
@@ -1186,8 +1370,37 @@
                 syncedLong: '✓ Synced',
                 moveToDisk: 'Move to Disk',
                 adminSystemTitle: 'System & Disk Management',
-                settingsTitle: 'Advanced Application & Service Settings',
-                settingsSummarySub: 'Automation, speed limits, network, port & service fine-tuning',
+                settingsBasicTitle: 'Settings',
+                settingsBasicSub: 'Movie, TV, subtitle, music and drive automation preferences',
+                settingsAdvTitle: 'Advanced Settings',
+                settingsAdvSub: 'System modules, network/ports and external API credentials',
+                setGroupCinemaAuto: 'Movie & TV Automation',
+                setGroupSubtitles: 'Subtitles (Bazarr)',
+                setGroupMusicPrefs: 'Music & Discovery',
+                setGroupDiskSpeed: 'Disk & Speed Limits',
+                setGroupNetworkAdv: 'Network, Port & Filenames',
+                setGroupIntegrations: 'Accounts & API Credentials',
+                lblWatchedMovieAction: 'Watched Movies',
+                optMovieKeep: 'Keep file on disk (remove from watchlist only)',
+                optMovieRating: 'Delete from disk & watchlist after rating',
+                optMovie24h: 'Delete from disk & watchlist after 24 hours',
+                optMovieImmediate: 'Delete from disk & watchlist immediately after watching',
+                lblMovieKeepRating: 'Favorite Movie Protection',
+                optKeep5Star: 'Keep 5★ (10/10) rated movies in archive',
+                optKeep45Star: 'Keep 4.5★+ (9–10/10) rated movies in archive',
+                optKeep4Star: 'Keep 4★+ (8–10/10) rated movies in archive',
+                optKeepNone: 'Off (clean all watched movies)',
+                lblWatchedTvAction: 'Watched TV Shows',
+                optTvKeep: 'Keep files on disk (remove ended show from watchlist)',
+                optTvSeasonRating: 'Delete & unmonitor season after watching & rating it',
+                optTvEp24h: 'Delete watched episode after 24 hours (no rating needed)',
+                optTvEpImmediate: 'Delete watched episode immediately (no rating needed)',
+                lblTvDownloadStrategy: 'New TV Series Download Strategy',
+                optTvStratS1Prog: 'Season 1 + Auto-Fetch Next Season While Watching (Recommended)',
+                optTvStratPilotProg: 'Pilot (E01) + Auto-Fetch Upcoming Episodes While Watching',
+                optTvStratFirstSeason: 'First Season Only',
+                optTvStratAll: 'All Seasons',
+                lblTvPrefetchBuffer: 'Episodes to Keep Ready Ahead (Buffer • 1–10)',
                 setGroupDownloads: 'Downloads, Speed & Library',
                 setGroupNetwork: 'Plex, Trakt & Network',
                 setGroupMusic: 'Music & Slskd',
@@ -1211,6 +1424,22 @@
                 optArch3Days: 'Every 3 Days',
                 optArchWeekly: 'Weekly (Default • Recommended)',
                 runBazarrArchiveScanBtn: '🔍 Scan Archive Subtitles Now',
+                maintPanelTitle: 'Maintenance & Cleanup',
+                maintPanelSub: 'Watched media cleanup, subtitle maintenance, watchlist exclusions & music tasks',
+                maintWatchedTitle: 'Watched & Rated Media Cleanup',
+                maintWatchedDesc: 'Cleans watched/rated movies and TV seasons per active policy, unmonitors in Radarr/Sonarr, and adds import exclusions.',
+                maintWatchedBtn: '🧹 Clean Now',
+                maintBazarrTitle: 'External Archive Subtitle Maintenance',
+                maintBazarrDesc: 'Temporarily wakes the external disk if needed, downloads missing subtitles with ffsubsync alignment, and puts the disk back to sleep.',
+                maintWatchlistTitle: 'Watchlist & Exclusion Sync',
+                maintWatchlistDesc: 'Reconciles Plex / Trakt Watchlists and Radarr / Sonarr import exclusions to prevent re-download loops.',
+                maintWatchlistBtn: '🔄 Sync Now',
+                maintMusicCleanupTitle: 'Music Ratings & <2★ Track Cleanup',
+                maintMusicCleanupDesc: 'Syncs Plexamp ratings to ListenBrainz / Aurral and cleans <2★ tracks plus leftover folders.',
+                maintMusicCleanupBtn: '🎵 Clean Now',
+                maintMusicDiscTitle: 'Music Discovery Playlist Download',
+                maintMusicDiscDesc: 'Immediately triggers Aurral Discover Weekly Flow and synced music recommendation playlists.',
+                maintMusicDiscBtn: '✨ Download Mixes',
                 logsBtn: 'Logs ↗',
                 actionDone: 'Completed',
                 bazarrFreeProvidersNote: 'Built-in free zero-login subtitle providers, ffsubsync audio alignment, and Subzero cleanup are enabled automatically on Bazarr startup.',
@@ -1409,6 +1638,7 @@
                 if (window.PodMediaV1) {
                     if (typeof window.PodMediaV1.fetchImageStatus === 'function') window.PodMediaV1.fetchImageStatus();
                     if (typeof window.PodMediaV1.fetchAppUpdateStatus === 'function') window.PodMediaV1.fetchAppUpdateStatus();
+                    if (typeof window.PodMediaV1.fetchMaintenanceStatus === 'function') window.PodMediaV1.fetchMaintenanceStatus();
                 }
             }
         }
@@ -1460,6 +1690,7 @@
                 if (typeof window.PodMediaV1.syncWizardDependencies === 'function') window.PodMediaV1.syncWizardDependencies();
                 if (typeof window.PodMediaV1.renderImageBadges === 'function') window.PodMediaV1.renderImageBadges();
                 if (typeof window.PodMediaV1.renderAppUpdateUI === 'function') window.PodMediaV1.renderAppUpdateUI();
+                if (typeof window.PodMediaV1.renderMaintenanceStatus === 'function') window.PodMediaV1.renderMaintenanceStatus();
             }
         }
 
@@ -1532,9 +1763,7 @@
             }
             if (data.app_version) {
                 const vStr = `v${data.app_version}`;
-                const hv = document.getElementById('app-header-ver');
                 const fv = document.getElementById('app-footer-ver');
-                if (hv) hv.innerText = vStr;
                 if (fv) fv.innerText = vStr;
             }
             const containers = data.containers || {};
@@ -1851,6 +2080,10 @@
             if (action === 'update-image' || action === 'update-all-images') return tr ? 'Konteyner Güncelleniyor' : 'Updating Container';
             if (action === 'rollback-image') return tr ? 'Sürüm Geri Alınıyor' : 'Rolling Back Version';
             if (action === 'bazarr-archive-scan') return tr ? 'Arşiv Altyazı Bakımı' : 'Archive Subtitle Scan';
+            if (action === 'watched-cleanup') return tr ? 'İzlenen İçerik Temizliği' : 'Watched Media Cleanup';
+            if (action === 'watchlist-sync') return tr ? 'Watchlist & Dışlama Eşitleme' : 'Watchlist & Exclusion Sync';
+            if (action === 'music-cleanup') return tr ? 'Müzik Puan & Temizlik' : 'Music Ratings & Cleanup';
+            if (action === 'music-discovery') return tr ? 'Müzik Keşif Listeleri' : 'Music Discovery Sync';
             return t('processing');
         }
 
@@ -1939,7 +2172,7 @@
                 fetchHubSummary(true);
                 if (window.PodMediaV1) {
                     if (typeof window.PodMediaV1.fetchImageStatus === 'function') window.PodMediaV1.fetchImageStatus();
-                    if (typeof window.PodMediaV1.fetchBazarrArchiveStatus === 'function') window.PodMediaV1.fetchBazarrArchiveStatus();
+                    if (typeof window.PodMediaV1.fetchMaintenanceStatus === 'function') window.PodMediaV1.fetchMaintenanceStatus();
                 }
                 if (actionHideTimer) { clearTimeout(actionHideTimer); actionHideTimer = null; }
                 actionHideTimer = setTimeout(() => {
@@ -2313,7 +2546,12 @@
         function populateSettingsForm(s) {
             if (!s || s.error) return;
             document.getElementById('set-server-port').value = s.server_port ?? 3000;
-            document.getElementById('set-watched-action').value = s.watched_media_action ?? 'keep';
+            const mvAct = s.watched_movie_action ?? s.watched_media_action ?? 'keep';
+            document.getElementById('set-watched-movie-action').value = mvAct;
+            document.getElementById('set-movie-keep-rating').value = String(s.movie_keep_min_rating ?? 10);
+            document.getElementById('set-watched-tv-action').value = s.watched_tv_action ?? 'keep';
+            document.getElementById('set-tv-download-strategy').value = s.tv_download_strategy ?? 'first_season_progressive';
+            document.getElementById('set-tv-prefetch-buffer').value = s.tv_prefetch_buffer ?? 3;
             document.getElementById('set-sync-minutes').value = s.watchlist_sync_minutes ?? 5;
             document.getElementById('set-dl-limit').value = s.dl_limit_mbps ?? 0;
             document.getElementById('set-up-limit').value = s.up_limit_kbps ?? 0;
@@ -2399,15 +2637,24 @@
             }
         }
 
-        async function saveSettings() {
-            const btn = document.getElementById('btn-save-settings');
-            const msg = document.getElementById('settings-save-msg');
+        async function saveSettings(source = 'basic') {
+            const isAdv = (source === 'advanced');
+            const btn = document.getElementById(isAdv ? 'btn-save-advanced' : 'btn-save-settings');
+            const msg = document.getElementById(isAdv ? 'advanced-save-msg' : 'settings-save-msg');
+            const otherMsg = document.getElementById(isAdv ? 'settings-save-msg' : 'advanced-save-msg');
             if (btn) { btn.disabled = true; btn.innerText = t('savingBtn'); }
             if (msg) msg.innerText = '';
+            if (otherMsg) otherMsg.innerText = '';
             try {
+                const mvAct = document.getElementById('set-watched-movie-action').value;
                 const payload = {
                     server_port: parseInt(document.getElementById('set-server-port').value, 10) || 3000,
-                    watched_media_action: document.getElementById('set-watched-action').value,
+                    watched_media_action: mvAct,
+                    watched_movie_action: mvAct,
+                    movie_keep_min_rating: parseInt(document.getElementById('set-movie-keep-rating').value, 10),
+                    watched_tv_action: document.getElementById('set-watched-tv-action').value,
+                    tv_download_strategy: document.getElementById('set-tv-download-strategy').value,
+                    tv_prefetch_buffer: parseInt(document.getElementById('set-tv-prefetch-buffer').value, 10) || 3,
                     watchlist_sync_minutes: parseInt(document.getElementById('set-sync-minutes').value, 10) || 5,
                     dl_limit_mbps: parseFloat(document.getElementById('set-dl-limit').value) || 0,
                     up_limit_kbps: parseInt(document.getElementById('set-up-limit').value, 10) || 0,
@@ -2442,6 +2689,9 @@
                     populateSettingsForm(data.settings);
                     fetchStatus();
                     fetchHubSummary(true);
+                    if (window.PodMediaV1 && typeof window.PodMediaV1.fetchMaintenanceStatus === 'function') {
+                        window.PodMediaV1.fetchMaintenanceStatus();
+                    }
                     if (msg) {
                         msg.style.color = 'var(--green)';
                         msg.innerText = data.restart_needed ? t('settingsSavedRestarting') : t('settingsSaved');
@@ -2461,12 +2711,15 @@
 
         async function resetSettingsToDefaults() {
             if (!confirm(t('resetConfirm'))) return;
-            const msg = document.getElementById('settings-save-msg');
+            const msg = document.getElementById('advanced-save-msg') || document.getElementById('settings-save-msg');
             try {
                 const res = await fetch('/api/settings/reset', { method: 'POST' });
                 const data = await res.json();
                 if (data.status === 'ok') {
                     populateSettingsForm(data.settings);
+                    if (window.PodMediaV1 && typeof window.PodMediaV1.fetchMaintenanceStatus === 'function') {
+                        window.PodMediaV1.fetchMaintenanceStatus();
+                    }
                     if (msg) {
                         msg.style.color = 'var(--green)';
                         msg.innerText = t('settingsResetDone');
@@ -2735,6 +2988,6 @@
         </div>
     </div>
 
-    <script src="/web/v1_extensions.js?v=1.2.5"></script>
+    <script src="/web/v1_extensions.js?v=1.2.8"></script>
 </body>
 </html>

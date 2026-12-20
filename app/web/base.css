@@ -707,8 +707,55 @@ body {
     color: var(--text-muted);
 }
 
+/* Maintenance & Cleanup Accordion */
+.maint-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.maint-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    flex-wrap: wrap;
+}
+
+.maint-info {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    flex: 1 1 260px;
+}
+
+.maint-title {
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.maint-meta {
+    margin-top: 3px;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.71rem;
+}
+
+.maint-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
 @media (max-width: 700px) {
     .settings-grid { grid-template-columns: 1fr; }
+    .maint-actions { width: 100%; justify-content: flex-end; }
 }
 
 .card-action-btn {

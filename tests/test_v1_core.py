@@ -34,7 +34,7 @@ class TestPodMediaV1Core(unittest.TestCase):
             "max_offset_seconds", "quality_max_offset_seconds", "subsync_threshold",
             "subsync_movie_threshold", "concurrent_syncs",
         }
-        float_keys = {"quality_max_framerate_deviation"}
+        float_keys = {"quality_max_framerate_deviation", "quality_min_score"}
         arr_keys = {
             "enabled_providers", "allowed_hosts", "blacklisted_providers",
             "movie_library", "movie_library_ids", "series_library", "series_library_ids",
@@ -482,11 +482,12 @@ class TestPodMediaV1Core(unittest.TestCase):
                 self.assertFalse(sub_s["no_fix_framerate"])
                 self.assertTrue(sub_s["gss"])
                 self.assertEqual(sub_s["max_offset_seconds"], 120)
-                self.assertEqual(sub_s["quality_max_offset_seconds"], 120)
-                self.assertTrue(sub_s["use_original_language"])
-                self.assertTrue(sub_s["auto_use_original_language"])
+                self.assertEqual(sub_s["quality_min_score"], 0.1)
+                self.assertEqual(sub_s["quality_max_offset_seconds"], 60)
+                self.assertFalse(sub_s["use_original_language"])
+                self.assertFalse(sub_s["auto_use_original_language"])
                 self.assertEqual(sub_s["subsync_threshold"], 96)
-                self.assertEqual(sub_s["subsync_movie_threshold"], 90)
+                self.assertEqual(sub_s["subsync_movie_threshold"], 96)
                 self.assertIn("embeddedsubtitles", sub_s["checker"]["blacklisted_providers"])
                 self.assertEqual(len(baz_state["tasks"]), 3)
                 self.assertTrue(res2["online"])
@@ -1659,6 +1660,8 @@ class TestPodMediaV1Core(unittest.TestCase):
                         arr_mounts["media_center_sonarr"] = "stub" if force_stub else "external"
                     return iter(["ok\n"])
 
+                job_polls = {"count": 0}
+
                 def _mock_http_json(url, headers=None, method="GET", payload=None, timeout=6):
                     if "/api/system/tasks" in url:
                         rows = []
@@ -1673,6 +1676,11 @@ class TestPodMediaV1Core(unittest.TestCase):
                                 "next_run_in": "in 59 minutes" if jid in triggered_tasks else "in 5 hours",
                             })
                         return {"data": rows}
+                    if "/api/system/jobs" in url:
+                        job_polls["count"] += 1
+                        if job_polls["count"] == 1:
+                            return {"data": [{"job_id": 99, "job_name": "Syncing movie.tr.srt", "status": "running"}]}
+                        return {"data": [{"job_id": 99, "job_name": "Syncing movie.tr.srt", "status": "completed"}]}
                     return {}
 
                 def _mock_trigger(key, tid):
@@ -1722,6 +1730,8 @@ class TestPodMediaV1Core(unittest.TestCase):
                 self.assertEqual(run_cmds[-1][1], True)  # Bazarr restored to stub mount
                 for expected_job in all_bazarr_jobs:
                     self.assertIn(expected_job, triggered_tasks)
+                self.assertGreaterEqual(job_polls["count"], 3)
+                self.assertIn("ffsubsync senkronizasyon", logs)
                 self.assertIn("Arşiv bakımı tamamlandı", logs)
                 self.assertEqual(bazarr_archive.load_state()["last_status"], "ok")
                 self.assertFalse(bazarr_archive.is_scan_due())
@@ -1738,8 +1748,10 @@ class TestPodMediaV1Core(unittest.TestCase):
                         mock.patch.object(container_runtime, "list_running_containers", return_value={"media_center_plex", "media_center_bazarr", "media_center_radarr", "media_center_sonarr"}),
                         mock.patch.object(container_runtime, "inspect_format", side_effect=_mock_inspect),
                         mock.patch.object(container_runtime, "is_container_path_healthy", side_effect=_mock_path_healthy),
+                        mock.patch.object(podman_manager, "get_container_mount_mode", return_value="external"),
                         mock.patch.object(podman_manager, "get_containers_using_external_disk", return_value=["media_center_plex"]),
                         mock.patch.object(podman_manager, "get_disk_wake_policy", return_value="media_only"),
+                        mock.patch.object(bazarr_archive, "sync_new_subtitles_to_plex", return_value={"status": "ok", "refreshed_movies": 0, "refreshed_episodes": 0, "switched_streams": 0}),
                         mock.patch.object(radarr_sonarr_sync, "_is_service_online", return_value=True),
                         mock.patch.object(disk_manager, "get_active_disk", return_value={"connected": True, "letter": "E:", "media_path": "E:/media"}),
                         mock.patch.object(podman_manager, "ensure_podman_machine", return_value=iter([])),
@@ -1766,6 +1778,154 @@ class TestPodMediaV1Core(unittest.TestCase):
                 bazarr_archive.STATE_FILE = orig_state
                 radarr_sonarr_sync.RADARR_DIR = orig_rdir
                 radarr_sonarr_sync.SONARR_DIR = orig_sdir
+
+    def test_bazarr_sync_new_subtitles_to_plex_and_replace_opensubtitles(self):
+        import sqlite3
+        import bazarr_archive
+        import features
+        import media_watcher
+        import podman_manager
+        from disk_manager import disk_manager
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            orig_root = bazarr_archive.PROJECT_ROOT
+            orig_state = bazarr_archive.STATE_FILE
+            try:
+                bazarr_archive.PROJECT_ROOT = tmpdir
+                bazarr_archive.STATE_FILE = os.path.join(tmpdir, "run", "bazarr_archive_state.json")
+                bazarr_archive.save_state({"last_run_ts": 123456, "last_status": "ok", "last_summary": "keep_me"})
+
+                ext_media = os.path.join(tmpdir, "ext_media")
+                ace_dir = os.path.join(ext_media, "movies", "Ace in the Hole (1951)")
+                os.makedirs(ace_dir, exist_ok=True)
+                with open(os.path.join(ace_dir, "Ace.mkv"), "wb") as fp:
+                    fp.write(b"mkv")
+                with open(os.path.join(ace_dir, "Ace.tr.srt"), "w", encoding="utf-8") as fp:
+                    fp.write("1\n00:00:01,000 --> 00:00:02,000\nMerhaba\n")
+
+                db_path = os.path.join(tmpdir, "services", "tools", "bazarr", "config", "db", "bazarr.db")
+                os.makedirs(os.path.dirname(db_path), exist_ok=True)
+                con = sqlite3.connect(db_path)
+                con.execute("CREATE TABLE table_movies (radarrId INTEGER, title TEXT, imdbId TEXT, tmdbId INTEGER, path TEXT)")
+                con.execute(
+                    "CREATE TABLE table_history_movie (id INTEGER, action INTEGER, language TEXT, provider TEXT, "
+                    "radarrId INTEGER, score INTEGER, score_out_of INTEGER, subtitles_path TEXT, timestamp TEXT, video_path TEXT)"
+                )
+                con.execute("CREATE TABLE table_shows (sonarrSeriesId INTEGER, title TEXT, imdbId TEXT, tvdbId INTEGER, path TEXT)")
+                con.execute("CREATE TABLE table_episodes (sonarrEpisodeId INTEGER, sonarrSeriesId INTEGER, season INTEGER, episode INTEGER, title TEXT, path TEXT)")
+                con.execute(
+                    "CREATE TABLE table_history (id INTEGER, action INTEGER, language TEXT, provider TEXT, "
+                    "score INTEGER, score_out_of INTEGER, sonarrEpisodeId INTEGER, sonarrSeriesId INTEGER, "
+                    "subtitles_path TEXT, timestamp TEXT, video_path TEXT)"
+                )
+                con.execute(
+                    "INSERT INTO table_movies VALUES (42, 'The Invite', 'tt14173636', 950028, '/movies_external/The Invite (2026)/The Invite (2026) {tmdb-950028} Bluray-1080p.mkv')"
+                )
+                con.execute(
+                    "INSERT INTO table_movies VALUES (99, 'Perfect Sync', 'tt9999999', 999999, '/movies_external/Perfect/Perfect.mkv')"
+                )
+                con.execute(
+                    "INSERT INTO table_history_movie VALUES (1, 1, 'tr', 'subdl', 42, 165, 180, "
+                    "'/movies_external/The Invite (2026)/The Invite (2026) {tmdb-950028} Bluray-1080p.tr.srt', "
+                    "'2026-12-20 10:21:13.000000', '/movies_external/The Invite (2026)/The Invite (2026) {tmdb-950028} Bluray-1080p.mkv')"
+                )
+                con.execute(
+                    "INSERT INTO table_history_movie VALUES (2, 1, 'tr', 'subdl', 99, 180, 180, "
+                    "'/movies_external/Perfect/Perfect.tr.srt', '2026-12-10 08:00:00.000000', '/movies_external/Perfect/Perfect.mkv')"
+                )
+                con.commit()
+                con.close()
+
+                calls = []
+                refreshed = set()
+
+                def _mock_plex_http(url, headers=None, method="GET", payload=None, timeout=6):
+                    calls.append((method, url))
+                    if url.endswith("/library/sections"):
+                        return {"MediaContainer": {"Directory": [{"key": "1", "type": "movie"}, {"key": "2", "type": "show"}]}}
+                    if "/library/sections/1/all" in url:
+                        return {"MediaContainer": {"Metadata": [
+                            {
+                                "ratingKey": "503",
+                                "title": "The Invite",
+                                "Guid": [{"id": "imdb://tt14173636"}, {"id": "tmdb://950028"}],
+                                "Media": [{"Part": [{"file": "/media_external/movies/The Invite (2026)/The Invite (2026) {tmdb-950028} Bluray-1080p.mkv"}]}],
+                            },
+                            {
+                                "ratingKey": "475",
+                                "title": "Ace in the Hole",
+                                "Guid": [{"id": "imdb://tt0043338"}, {"id": "tmdb://25364"}],
+                                "Media": [{"Part": [{"file": "/media_external/movies/Ace in the Hole (1951)/Ace.mkv"}]}],
+                            },
+                            {
+                                "ratingKey": "463",
+                                "title": "Incendies",
+                                "Guid": [{"id": "imdb://tt1255953"}, {"id": "tmdb://46738"}],
+                                "Media": [{"Part": [{"file": "/media_external/movies/Incendies (2010)/Incendies.mkv"}]}],
+                            },
+                        ]}}
+                    if url.endswith("/refresh") and method == "PUT":
+                        rk = url.split("/library/metadata/")[1].split("/")[0]
+                        refreshed.add(rk)
+                        return {}
+                    if url.endswith("/library/metadata/503") and method == "GET":
+                        return {"MediaContainer": {"Metadata": [{
+                            "ratingKey": "503",
+                            "Media": [{"Part": [{"id": 847, "file": "/media_external/movies/The Invite (2026)/The Invite (2026) {tmdb-950028} Bluray-1080p.mkv", "Stream": [
+                                {"id": 2450, "streamType": 3, "languageCode": "tur", "selected": True, "key": "/library/streams/2450", "providerTitle": "OpenSubtitles", "forced": None},
+                                {"id": 2499, "streamType": 3, "languageCode": "tur", "selected": False, "key": "/library/streams/2499", "providerTitle": None, "forced": None},
+                            ]}]}],
+                        }]}}
+                    if url.endswith("/library/metadata/475") and method == "GET":
+                        return {"MediaContainer": {"Metadata": [{
+                            "ratingKey": "475",
+                            "Media": [{"Part": [{"id": 901, "file": "/media_external/movies/Ace in the Hole (1951)/Ace.mkv", "Stream": []}]}],
+                        }]}}
+                    if url.endswith("/library/metadata/463") and method == "GET":
+                        return {"MediaContainer": {"Metadata": [{
+                            "ratingKey": "463",
+                            "Media": [{"Part": [{"id": 902, "file": "/media_external/movies/Incendies (2010)/Incendies.mkv", "Stream": [
+                                {"id": 2550, "streamType": 3, "languageCode": "tur", "selected": True, "key": "/library/streams/2550", "providerTitle": "OpenSubtitles", "forced": None},
+                                {"id": 2599, "streamType": 3, "languageCode": "tur", "selected": False, "key": "/library/streams/2599", "providerTitle": None, "forced": None},
+                            ]}]}],
+                        }]}}
+                    return {}
+
+                with mock.patch.object(features, "get_features", return_value={"media_server": "plex", "enable_bazarr": True}), \
+                     mock.patch.object(podman_manager, "get_container_mount_mode", return_value="external"), \
+                     mock.patch.object(disk_manager, "get_active_disk", return_value={"connected": True, "letter": "E:", "media_path": ext_media}), \
+                     mock.patch.object(media_watcher, "_plex_headers", return_value={"X-Plex-Token": "tok123"}), \
+                     mock.patch.object(bazarr_archive, "_http_json", side_effect=_mock_plex_http):
+                    res = bazarr_archive.sync_new_subtitles_to_plex(since_iso="2026-12-20 00:00:00", refresh_wait=0, full_audit=True)
+
+                self.assertEqual(res["status"], "ok")
+                self.assertEqual(res["refreshed_movies"], 2)  # 503 via history + 475 via full_audit disk sidecar
+                self.assertEqual(res["switched_streams"], 2)  # 503 + 463 switched off OpenSubtitles
+                self.assertEqual(refreshed, {"503", "475"})
+                self.assertTrue(any(m == "PUT" and "subtitleStreamID=2499" in u for m, u in calls))
+                self.assertTrue(any(m == "PUT" and "subtitleStreamID=2599" in u for m, u in calls))
+                st_after = bazarr_archive.load_state()
+                self.assertEqual(st_after["last_plex_sub_sync_iso"], "2026-12-20 10:21:13.000000")
+                self.assertEqual(st_after["last_run_ts"], 123456)
+                self.assertEqual(st_after["last_summary"], "keep_me")
+
+                # Verify unsynced subtitle catch-up skips >96% items and deduplicates across calls
+                sync_reqs = []
+                with mock.patch.object(
+                    bazarr_archive,
+                    "_trigger_bazarr_subtitle_sync",
+                    side_effect=lambda k, p: sync_reqs.append(p) or 204,
+                ):
+                    c1 = bazarr_archive._queue_unsynced_subtitles_in_bazarr("bkey1", max_batch=8)
+                    c2 = bazarr_archive._queue_unsynced_subtitles_in_bazarr("bkey1", max_batch=8)
+
+                self.assertEqual(len(c1), 1)
+                self.assertEqual(sync_reqs[0]["id"], 42)
+                self.assertEqual(c2, [])
+                self.assertEqual(bazarr_archive.load_state()["synced_attempt_keys"], c1)
+            finally:
+                bazarr_archive.PROJECT_ROOT = orig_root
+                bazarr_archive.STATE_FILE = orig_state
 
     def test_brand_logo_assets_present(self):
         assets = [
@@ -1828,6 +1988,585 @@ class TestPodMediaV1Core(unittest.TestCase):
         ]
         for rel in required:
             self.assertTrue(os.path.isfile(os.path.join(PROJECT_ROOT, rel)), f"Missing required release asset: {rel}")
+
+    def test_watched_season_rating_cleanup_sync_and_unmonitor(self):
+        import contextlib
+        import io
+        import json
+        import time
+        import media_watcher
+        import podman_manager
+        import radarr_sonarr_sync
+        import features
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            orig_maint = media_watcher.MAINTENANCE_STATE_FILE
+            media_watcher.MAINTENANCE_STATE_FILE = os.path.join(tmpdir, "run", "maintenance_state.json")
+            try:
+                now_ts = int(time.time())
+                old_ts = now_ts - 600
+
+                # Case A: Continuing show with only Season 1 watched & rated on Plex; Season 2 partially watched & unrated
+                sonarr_series_a = [{
+                    "id": 55,
+                    "tvdbId": 999,
+                    "imdbId": "tt0999999",
+                    "title": "FROM",
+                    "year": 2022,
+                    "status": "continuing",
+                    "path": "/tv_external/FROM",
+                    "seasons": [
+                        {"seasonNumber": 1, "monitored": True},
+                        {"seasonNumber": 2, "monitored": True},
+                    ],
+                }]
+                sonarr_eps_a = [
+                    {"id": 101, "seasonNumber": 1, "episodeNumber": 1, "monitored": True, "episodeFileId": 1001},
+                    {"id": 102, "seasonNumber": 1, "episodeNumber": 2, "monitored": True, "episodeFileId": 1002},
+                    {"id": 201, "seasonNumber": 2, "episodeNumber": 1, "monitored": True, "episodeFileId": 2001},
+                    {"id": 202, "seasonNumber": 2, "episodeNumber": 2, "monitored": True, "episodeFileId": 2002},
+                ]
+                trakt_posts = []
+                arr_calls = []
+                excluded_calls = []
+
+                class _FakeResp(io.BytesIO):
+                    def __init__(self, obj, status=200):
+                        super().__init__(json.dumps(obj).encode("utf-8"))
+                        self.status = status
+                    def __enter__(self):
+                        return self
+                    def __exit__(self, *args):
+                        self.close()
+
+                def _mock_urlopen_a(req, timeout=8):
+                    url = req.full_url if hasattr(req, "full_url") else str(req)
+                    method = req.get_method() if hasattr(req, "get_method") else "GET"
+                    if "api.trakt.tv/sync/history" in url and method == "POST":
+                        trakt_posts.append(("history", json.loads(req.data.decode("utf-8"))))
+                        return _FakeResp({"added": {"episodes": 2}}, status=201)
+                    if "api.trakt.tv/sync/ratings" in url and method == "POST":
+                        trakt_posts.append(("ratings", json.loads(req.data.decode("utf-8"))))
+                        return _FakeResp({"added": {"seasons": 1}}, status=201)
+                    if "api.trakt.tv/sync/" in url:
+                        return _FakeResp([])
+                    if url.endswith("/status/sessions"):
+                        return _FakeResp({"MediaContainer": {"Metadata": []}})
+                    if url.endswith("/library/sections"):
+                        return _FakeResp({"MediaContainer": {"Directory": [{"key": "2", "type": "show"}]}})
+                    if "/library/sections/2/all" in url:
+                        return _FakeResp({"MediaContainer": {"Metadata": [{
+                            "ratingKey": "500",
+                            "title": "FROM",
+                            "year": 2022,
+                            "Guid": [{"id": "tvdb://999"}, {"id": "imdb://tt0999999"}],
+                            "leafCount": 4,
+                            "viewedLeafCount": 3,
+                        }]}})
+                    if url.endswith("/library/metadata/500/children"):
+                        return _FakeResp({"MediaContainer": {"Metadata": [
+                            {"ratingKey": "510", "index": 1, "type": "season", "userRating": 8.0, "lastRatedAt": old_ts},
+                            {"ratingKey": "520", "index": 2, "type": "season"},
+                        ]}})
+                    if url.endswith("/library/metadata/500/allLeaves"):
+                        return _FakeResp({"MediaContainer": {"Metadata": [
+                            {"ratingKey": "511", "parentIndex": 1, "index": 1, "viewCount": 1, "lastViewedAt": old_ts, "addedAt": old_ts - 1000},
+                            {"ratingKey": "512", "parentIndex": 1, "index": 2, "viewCount": 1, "lastViewedAt": old_ts, "addedAt": old_ts - 1000},
+                            {"ratingKey": "521", "parentIndex": 2, "index": 1, "viewCount": 1, "lastViewedAt": old_ts, "addedAt": old_ts - 1000},
+                            {"ratingKey": "522", "parentIndex": 2, "index": 2, "viewCount": 0, "addedAt": old_ts - 1000},
+                        ]}})
+                    return _FakeResp({})
+
+                def _mock_arr_a(base_url, api_key, endpoint, method="GET", payload=None, timeout=5):
+                    arr_calls.append((method, base_url, endpoint, payload))
+                    if base_url.endswith(":8989"):
+                        if endpoint == "/api/v3/series":
+                            return sonarr_series_a
+                        if endpoint.startswith("/api/v3/episode?seriesId="):
+                            return sonarr_eps_a
+                        return {}
+                    return []
+
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(mock.patch.object(features, "get_features", return_value={"media_server": "plex", "enable_downloads": True}))
+                    stack.enter_context(mock.patch.object(podman_manager, "get_plex_disk_mode", return_value="external"))
+                    stack.enter_context(mock.patch.object(podman_manager, "get_container_mount_mode", return_value="external"))
+                    stack.enter_context(mock.patch.object(media_watcher, "_get_plex_token", return_value="plextok1"))
+                    stack.enter_context(mock.patch.object(media_watcher.urllib.request, "urlopen", side_effect=_mock_urlopen_a))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "_get_trakt_headers", return_value={"Authorization": "Bearer t"}))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "_get_api_key", return_value="arrkey"))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "_is_service_online", return_value=True))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "is_media_excluded", return_value=False))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "exclude_and_purge_media", side_effect=lambda *a, **kw: excluded_calls.append((a, kw))))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "_api_request", side_effect=_mock_arr_a))
+                    stack.enter_context(mock.patch.object(media_watcher, "schedule_plex_empty_trash"))
+                    res_a = media_watcher.cleanup_watched_media("delete_after_rating", ignore_min_age=False)
+
+                self.assertEqual(res_a["status"], "ok")
+                self.assertEqual(res_a["episodes_deleted"], 2)
+                self.assertEqual(res_a["seasons_unmonitored"], 1)
+                self.assertEqual(res_a["shows_excluded"], 0)
+                self.assertEqual(excluded_calls, [])
+                # Verify Plex Season 1 rating & episodes synced to Trakt
+                self.assertTrue(any(k == "history" and p["shows"][0]["seasons"][0]["number"] == 1 for k, p in trakt_posts))
+                self.assertTrue(any(k == "ratings" and p["shows"][0]["seasons"][0]["rating"] == 8 for k, p in trakt_posts))
+                # Verify Sonarr unmonitored Season 1 (leaving Season 2 monitored) and deleted ONLY Season 1 files
+                put_series = [p for m, b, e, p in arr_calls if m == "PUT" and e == "/api/v3/series/55"]
+                self.assertEqual(len(put_series), 1)
+                s1_state = next(s for s in put_series[0]["seasons"] if s["seasonNumber"] == 1)
+                s2_state = next(s for s in put_series[0]["seasons"] if s["seasonNumber"] == 2)
+                self.assertFalse(s1_state["monitored"])
+                self.assertTrue(s2_state["monitored"])
+                ep_mon_calls = [p for m, b, e, p in arr_calls if m == "PUT" and e == "/api/v3/episode/monitor"]
+                self.assertEqual(ep_mon_calls[0]["episodeIds"], [101, 102])
+                del_eps = sorted(e for m, b, e, p in arr_calls if m == "DELETE")
+                self.assertEqual(del_eps, ["/api/v3/episodefile/1001", "/api/v3/episodefile/1002"])
+
+                # Case B: Trakt-originated season rating on Ended show -> Plex sync + cycle deferral vs immediate + exclusion
+                plex_writes = []
+
+                def _mock_urlopen_b(req, timeout=8):
+                    url = req.full_url if hasattr(req, "full_url") else str(req)
+                    method = req.get_method() if hasattr(req, "get_method") else "GET"
+                    if "api.trakt.tv/sync/watched/shows" in url:
+                        return _FakeResp([{
+                            "show": {"ids": {"tvdb": 777, "imdb": "tt0777777"}},
+                            "seasons": [{"number": 1, "episodes": [{"number": 1, "last_watched_at": "2026-12-19T12:00:00.000Z"}]}],
+                        }])
+                    if "api.trakt.tv/sync/ratings/seasons" in url:
+                        return _FakeResp([{
+                            "rating": 9,
+                            "rated_at": "2026-12-19T12:05:00.000Z",
+                            "season": {"number": 1},
+                            "show": {"ids": {"tvdb": 777, "imdb": "tt0777777"}},
+                        }])
+                    if "api.trakt.tv/sync/" in url:
+                        return _FakeResp([])
+                    if "/:/scrobble" in url or "/:/rate" in url:
+                        plex_writes.append((method, url))
+                        return _FakeResp({})
+                    if url.endswith("/status/sessions"):
+                        return _FakeResp({"MediaContainer": {"Metadata": []}})
+                    if url.endswith("/library/sections"):
+                        return _FakeResp({"MediaContainer": {"Directory": [{"key": "2", "type": "show"}]}})
+                    if "/library/sections/2/all" in url:
+                        return _FakeResp({"MediaContainer": {"Metadata": [{
+                            "ratingKey": "700",
+                            "title": "Des",
+                            "year": 2020,
+                            "Guid": [{"id": "tvdb://777"}],
+                            "leafCount": 1,
+                            "viewedLeafCount": 0,
+                        }]}})
+                    if url.endswith("/library/metadata/700/children"):
+                        return _FakeResp({"MediaContainer": {"Metadata": [{"ratingKey": "710", "index": 1, "type": "season"}]}})
+                    if url.endswith("/library/metadata/700/allLeaves"):
+                        return _FakeResp({"MediaContainer": {"Metadata": [
+                            {"ratingKey": "711", "parentIndex": 1, "index": 1, "viewCount": 0, "addedAt": old_ts - 86400},
+                        ]}})
+                    return _FakeResp({})
+
+                def _make_sonarr_b():
+                    return [{
+                        "id": 77,
+                        "tvdbId": 777,
+                        "title": "Des",
+                        "year": 2020,
+                        "status": "ended",
+                        "path": "/tv_external/Des",
+                        "seasons": [{"seasonNumber": 1, "monitored": True}],
+                    }], [{"id": 701, "seasonNumber": 1, "episodeNumber": 1, "monitored": True, "episodeFileId": 7001}]
+
+                def _mock_arr_b(base_url, api_key, endpoint, method="GET", payload=None, timeout=5):
+                    arr_calls_b.append((method, base_url, endpoint, payload))
+                    if base_url.endswith(":8989"):
+                        if endpoint == "/api/v3/series":
+                            return sonarr_series_b
+                        if endpoint.startswith("/api/v3/episode?seriesId="):
+                            return sonarr_eps_b
+                    return []
+
+                with contextlib.ExitStack() as stack:
+                    sonarr_series_b, sonarr_eps_b = _make_sonarr_b()
+                    arr_calls_b = []
+                    excluded_b = []
+                    stack.enter_context(mock.patch.object(features, "get_features", return_value={"media_server": "plex", "enable_downloads": True}))
+                    stack.enter_context(mock.patch.object(podman_manager, "get_plex_disk_mode", return_value="external"))
+                    stack.enter_context(mock.patch.object(podman_manager, "get_container_mount_mode", return_value="external"))
+                    stack.enter_context(mock.patch.object(media_watcher, "_get_plex_token", return_value="plextok1"))
+                    stack.enter_context(mock.patch.object(media_watcher.urllib.request, "urlopen", side_effect=_mock_urlopen_b))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "_get_trakt_headers", return_value={"Authorization": "Bearer t"}))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "_get_api_key", return_value="arrkey"))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "_is_service_online", return_value=True))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "is_media_excluded", return_value=False))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "exclude_and_purge_media", side_effect=lambda *a, **kw: excluded_b.append((a, kw))))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "_api_request", side_effect=_mock_arr_b))
+                    stack.enter_context(mock.patch.object(media_watcher, "schedule_plex_empty_trash"))
+
+                    res_defer = media_watcher.cleanup_watched_media("delete_after_rating", ignore_min_age=False)
+                    self.assertEqual(res_defer["synced_pending_next_cycle"], 1)
+                    self.assertEqual(res_defer["episodes_deleted"], 0)
+                    self.assertTrue(any("/:/rate" in u and "key=710" in u and "rating=9" in u for _, u in plex_writes))
+                    self.assertTrue(any("/:/scrobble" in u and "key=711" in u for _, u in plex_writes))
+
+                    # Next cycle / manual immediate run deletes file & adds whole-show exclusion for ended show
+                    sonarr_series_b, sonarr_eps_b = _make_sonarr_b()
+                    arr_calls_b.clear()
+                    excluded_b.clear()
+                    with mock.patch.object(media_watcher.time, "sleep"):
+                        res_now = media_watcher.cleanup_watched_media("delete_after_rating", ignore_min_age=True)
+                    self.assertEqual(res_now["episodes_deleted"], 1)
+                    self.assertEqual(res_now["seasons_unmonitored"], 1)
+                    self.assertEqual(res_now["shows_excluded"], 1)
+                    self.assertEqual(len(excluded_b), 1)
+                    self.assertTrue(any(m == "DELETE" and e == "/api/v3/episodefile/7001" for m, _, e, _ in arr_calls_b))
+
+                    # Case C: Stub mount safety blocks deleting /tv_external/ files even if Plex is external
+                    sonarr_series_b, sonarr_eps_b = _make_sonarr_b()
+                    arr_calls_b.clear()
+                    with mock.patch.object(
+                        podman_manager,
+                        "get_container_mount_mode",
+                        side_effect=lambda c: "stub" if c == "media_center_sonarr" else "external",
+                    ), mock.patch.object(media_watcher.time, "sleep"):
+                        res_stub = media_watcher.cleanup_watched_media("delete_after_rating", ignore_min_age=True)
+                    self.assertEqual(res_stub["episodes_deleted"], 0)
+                    self.assertFalse(any(m == "DELETE" for m, _, _, _ in arr_calls_b))
+            finally:
+                media_watcher.MAINTENANCE_STATE_FILE = orig_maint
+
+    def test_maintenance_status_and_manual_actions(self):
+        import app as app_mod
+        import bazarr_archive
+        import media_watcher
+        import podman_manager
+        import radarr_sonarr_sync
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            orig_maint = media_watcher.MAINTENANCE_STATE_FILE
+            media_watcher.MAINTENANCE_STATE_FILE = os.path.join(tmpdir, "run", "maintenance_state.json")
+            try:
+                media_watcher.record_maintenance_run("watched_cleanup", "ok", "Film: -1")
+                loaded = media_watcher.load_maintenance_state()
+                self.assertEqual(loaded["watched_cleanup"]["last_status"], "ok")
+                self.assertEqual(loaded["watched_cleanup"]["last_summary"], "Film: -1")
+
+                with mock.patch.object(bazarr_archive, "get_archive_status", return_value={"running": False, "last_run_ts": 100}), \
+                     mock.patch.object(radarr_sonarr_sync, "load_media_sync_state", return_value={"excluded_movies": {"1": {}}, "excluded_series": {"2": {}}}):
+                    st = media_watcher.get_maintenance_status()
+
+                self.assertIn("watched_media_action", st)
+                self.assertEqual(st["exclusions"], {"movies": 1, "series": 1})
+                self.assertEqual(st["bazarr_archive"]["last_run_ts"], 100)
+                self.assertEqual(st["last_runs"]["watched_cleanup"]["last_summary"], "Film: -1")
+
+                with mock.patch.object(podman_manager, "get_container_states", return_value=({}, {})), \
+                     mock.patch.object(media_watcher, "run_watched_cleanup_gen", return_value=iter(["wc\n"])), \
+                     mock.patch.object(media_watcher, "run_watchlist_sync_gen", return_value=iter(["wl\n"])), \
+                     mock.patch.object(media_watcher, "run_music_cleanup_gen", return_value=iter(["mc\n"])), \
+                     mock.patch.object(media_watcher, "run_music_discovery_gen", return_value=iter(["md\n"])):
+                    self.assertEqual(list(app_mod.get_action_generator("watched-cleanup", "")), ["wc\n"])
+                    self.assertEqual(list(app_mod.get_action_generator("watchlist-sync", "")), ["wl\n"])
+                    self.assertEqual(list(app_mod.get_action_generator("music-cleanup", "")), ["mc\n"])
+                    self.assertEqual(list(app_mod.get_action_generator("music-discovery", "")), ["md\n"])
+
+                with open(os.path.join(PROJECT_ROOT, "app", "index.html"), encoding="utf-8") as fp:
+                    html = fp.read()
+                for marker in (
+                    'id="admin-maintenance-panel"',
+                    'id="maint-row-watched"',
+                    'id="maint-row-bazarr"',
+                    'id="maint-row-watchlist"',
+                    'id="maint-row-music-cleanup"',
+                    'id="maint-row-music-discovery"',
+                    'id="admin-settings-panel"',
+                    'id="admin-advanced-panel"',
+                    'id="set-watched-movie-action"',
+                    'id="set-movie-keep-rating"',
+                    'id="set-watched-tv-action"',
+                    'id="set-tv-download-strategy"',
+                    'id="set-tv-prefetch-buffer"',
+                    'v1_extensions.js?v=1.2.8',
+                ):
+                    self.assertIn(marker, html)
+            finally:
+                media_watcher.MAINTENANCE_STATE_FILE = orig_maint
+
+    def test_separate_movie_tv_cleanup_and_favorite_protection(self):
+        import contextlib
+        import io
+        import json
+        import time
+        import features
+        import media_watcher
+        import podman_manager
+        import radarr_sonarr_sync
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            orig_maint = media_watcher.MAINTENANCE_STATE_FILE
+            media_watcher.MAINTENANCE_STATE_FILE = os.path.join(tmpdir, "run", "maintenance_state.json")
+            try:
+                old_ts = int(time.time()) - 900
+
+                class _FakeResp(io.BytesIO):
+                    def __init__(self, obj, status=200):
+                        super().__init__(json.dumps(obj).encode("utf-8"))
+                        self.status = status
+                    def __enter__(self):
+                        return self
+                    def __exit__(self, *args):
+                        self.close()
+
+                # Part 1: 5★ movie (10/10) protected while 3★ movie (6/10) deleted; TV keep untouched
+                arr_calls = []
+                excluded_calls = []
+
+                def _mock_urlopen_1(req, timeout=8):
+                    url = req.full_url if hasattr(req, "full_url") else str(req)
+                    if url.endswith("/status/sessions"):
+                        return _FakeResp({"MediaContainer": {"Metadata": []}})
+                    if url.endswith("/library/sections"):
+                        return _FakeResp({"MediaContainer": {"Directory": [{"key": "1", "type": "movie"}, {"key": "2", "type": "show"}]}})
+                    if "/library/sections/1/all" in url:
+                        return _FakeResp({"MediaContainer": {"Metadata": [
+                            {"ratingKey": "10", "title": "Favorite Film", "year": 2020, "viewCount": 1, "lastViewedAt": old_ts, "lastRatedAt": old_ts, "userRating": 10.0, "Guid": [{"id": "tmdb://111"}]},
+                            {"ratingKey": "11", "title": "Average Film", "year": 2021, "viewCount": 1, "lastViewedAt": old_ts, "lastRatedAt": old_ts, "userRating": 6.0, "Guid": [{"id": "tmdb://222"}]},
+                        ]}})
+                    if "/library/sections/2/all" in url:
+                        return _FakeResp({"MediaContainer": {"Metadata": [
+                            {"ratingKey": "20", "title": "Show Kept", "year": 2022, "Guid": [{"id": "tvdb://333"}], "leafCount": 1, "viewedLeafCount": 1},
+                        ]}})
+                    if url.endswith("/library/metadata/20/children"):
+                        return _FakeResp({"MediaContainer": {"Metadata": [{"ratingKey": "21", "index": 1, "userRating": 8.0, "lastRatedAt": old_ts}]}})
+                    if url.endswith("/library/metadata/20/allLeaves"):
+                        return _FakeResp({"MediaContainer": {"Metadata": [{"ratingKey": "22", "parentIndex": 1, "index": 1, "viewCount": 1, "lastViewedAt": old_ts}]}})
+                    return _FakeResp({})
+
+                def _mock_arr_1(base_url, api_key, endpoint, method="GET", payload=None, timeout=5):
+                    arr_calls.append((method, base_url, endpoint, payload))
+                    if base_url.endswith(":7878") and endpoint == "/api/v3/movie":
+                        return [
+                            {"id": 1, "tmdbId": 111, "monitored": True, "path": "/movies_external/Fav", "movieFile": {"id": 91}},
+                            {"id": 2, "tmdbId": 222, "monitored": True, "path": "/movies_external/Avg", "movieFile": {"id": 92}},
+                        ]
+                    if base_url.endswith(":8989") and endpoint == "/api/v3/series":
+                        return [{"id": 3, "tvdbId": 333, "status": "continuing", "path": "/tv_external/Show Kept", "seasons": [{"seasonNumber": 1, "monitored": True}]}]
+                    return []
+
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(mock.patch.object(features, "get_features", return_value={"media_server": "plex", "enable_downloads": True}))
+                    stack.enter_context(mock.patch.object(podman_manager, "get_plex_disk_mode", return_value="external"))
+                    stack.enter_context(mock.patch.object(podman_manager, "get_container_mount_mode", return_value="external"))
+                    stack.enter_context(mock.patch.object(media_watcher, "_get_plex_token", return_value="plextok1"))
+                    stack.enter_context(mock.patch.object(media_watcher.urllib.request, "urlopen", side_effect=_mock_urlopen_1))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "_get_trakt_headers", return_value=None))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "_get_api_key", return_value="arrkey"))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "_is_service_online", return_value=True))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "is_media_excluded", return_value=False))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "exclude_and_purge_media", side_effect=lambda *a, **kw: excluded_calls.append((a, kw))))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "_api_request", side_effect=_mock_arr_1))
+                    stack.enter_context(mock.patch.object(media_watcher, "schedule_plex_empty_trash"))
+                    res1 = media_watcher.cleanup_watched_media(
+                        movie_mode="delete_after_rating",
+                        tv_mode="keep",
+                        movie_keep_min_rating=10,
+                    )
+
+                self.assertEqual(res1["movies_protected"], 1)
+                self.assertEqual(res1["movies_deleted"], 1)
+                self.assertEqual(res1["episodes_deleted"], 0)
+                del_movie_calls = [e for m, b, e, _ in arr_calls if m == "DELETE"]
+                self.assertEqual(del_movie_calls, ["/api/v3/moviefile/92"])
+                self.assertEqual(len(excluded_calls), 2)
+
+                # Part 2: Movie keep + TV delete_episode_immediate deletes unrated watched episode alone
+                arr_calls_2 = []
+
+                def _mock_arr_2(base_url, api_key, endpoint, method="GET", payload=None, timeout=5):
+                    arr_calls_2.append((method, base_url, endpoint, payload))
+                    if base_url.endswith(":7878") and endpoint == "/api/v3/movie":
+                        return [{"id": 2, "tmdbId": 222, "monitored": True, "path": "/movies_external/Avg", "movieFile": {"id": 92}}]
+                    if base_url.endswith(":8989"):
+                        if endpoint == "/api/v3/series":
+                            return [{"id": 3, "tvdbId": 333, "status": "continuing", "path": "/tv_external/Show Kept", "seasons": [{"seasonNumber": 1, "monitored": True}]}]
+                        if endpoint.startswith("/api/v3/episode?seriesId="):
+                            return [
+                                {"id": 301, "seasonNumber": 1, "episodeNumber": 1, "monitored": True, "episodeFileId": 3001},
+                                {"id": 302, "seasonNumber": 1, "episodeNumber": 2, "monitored": True, "episodeFileId": 3002},
+                            ]
+                    return []
+
+                def _mock_urlopen_2(req, timeout=8):
+                    url = req.full_url if hasattr(req, "full_url") else str(req)
+                    if "/library/metadata/20/children" in url:
+                        return _FakeResp({"MediaContainer": {"Metadata": [{"ratingKey": "21", "index": 1}]}})
+                    if "/library/metadata/20/allLeaves" in url:
+                        return _FakeResp({"MediaContainer": {"Metadata": [
+                            {"ratingKey": "22", "parentIndex": 1, "index": 1, "viewCount": 1, "lastViewedAt": old_ts},
+                            {"ratingKey": "23", "parentIndex": 1, "index": 2, "viewCount": 0},
+                        ]}})
+                    return _mock_urlopen_1(req, timeout=timeout)
+
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(mock.patch.object(features, "get_features", return_value={"media_server": "plex", "enable_downloads": True}))
+                    stack.enter_context(mock.patch.object(podman_manager, "get_plex_disk_mode", return_value="external"))
+                    stack.enter_context(mock.patch.object(podman_manager, "get_container_mount_mode", return_value="external"))
+                    stack.enter_context(mock.patch.object(media_watcher, "_get_plex_token", return_value="plextok1"))
+                    stack.enter_context(mock.patch.object(media_watcher.urllib.request, "urlopen", side_effect=_mock_urlopen_2))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "_get_trakt_headers", return_value=None))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "_get_api_key", return_value="arrkey"))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "_is_service_online", return_value=True))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "is_media_excluded", return_value=False))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "exclude_and_purge_media"))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "_api_request", side_effect=_mock_arr_2))
+                    stack.enter_context(mock.patch.object(media_watcher, "schedule_plex_empty_trash"))
+                    res2 = media_watcher.cleanup_watched_media(
+                        movie_mode="keep",
+                        tv_mode="delete_episode_immediate",
+                        movie_keep_min_rating=10,
+                    )
+
+                self.assertEqual(res2["movies_deleted"], 0)
+                self.assertEqual(res2["episodes_deleted"], 1)
+                self.assertEqual(res2["seasons_unmonitored"], 0)
+                del_calls_2 = [e for m, b, e, _ in arr_calls_2 if m == "DELETE"]
+                self.assertEqual(del_calls_2, ["/api/v3/episodefile/3001"])
+            finally:
+                media_watcher.MAINTENANCE_STATE_FILE = orig_maint
+
+    def test_progressive_tv_download_strategies_and_sonarr_sync(self):
+        import contextlib
+        import json
+        import features
+        import media_watcher
+        import radarr_sonarr_sync
+        import settings_manager
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            orig_sync_state = radarr_sonarr_sync.STATE_FILE
+            orig_cfg = settings_manager.CONFIG_PROPERTIES_PATH
+            orig_maint = media_watcher.MAINTENANCE_STATE_FILE
+            radarr_sonarr_sync.STATE_FILE = os.path.join(tmpdir, "run", "media_sync_state.json")
+            settings_manager.CONFIG_PROPERTIES_PATH = os.path.join(tmpdir, "config.properties")
+            media_watcher.MAINTENANCE_STATE_FILE = os.path.join(tmpdir, "run", "maintenance_state.json")
+            try:
+                # 1. Watchlist show push addOptions.monitor per strategy & _sync_sonarr_import_list_monitor
+                for strat, expected_monitor, expected_new in (
+                    ("first_season_progressive", "firstSeason", "none"),
+                    ("pilot_progressive", "pilot", "none"),
+                    ("all", "all", "all"),
+                ):
+                    pushed = []
+                    il_puts = []
+
+                    def _mock_arr_push(base_url, api_key, endpoint, method="GET", payload=None, timeout=5):
+                        if endpoint == "/api/v3/importlist" and method == "GET":
+                            return [{"id": 1, "name": "Plex Watchlist", "shouldMonitor": "firstSeason" if expected_monitor != "firstSeason" else "all", "monitorNewItems": "none", "qualityProfileId": 1, "rootFolderPath": "/tv"}]
+                        if endpoint.startswith("/api/v3/importlist/") and method == "PUT":
+                            il_puts.append(payload)
+                            return payload
+                        if endpoint.startswith("/api/v3/series/lookup"):
+                            return [{"tvdbId": 444, "title": "Severance", "year": 2022, "seasons": []}]
+                        if endpoint == "/api/v3/series" and method == "POST":
+                            pushed.append(payload)
+                            return payload
+                        return []
+
+                    with contextlib.ExitStack() as stack:
+                        stack.enter_context(mock.patch.object(media_watcher, "_read_tv_download_strategy", return_value=strat))
+                        stack.enter_context(mock.patch.object(radarr_sonarr_sync, "is_media_excluded", return_value=False))
+                        stack.enter_context(mock.patch.object(radarr_sonarr_sync, "_get_api_key", return_value="arrkey"))
+                        stack.enter_context(mock.patch.object(radarr_sonarr_sync, "_is_service_online", return_value=True))
+                        stack.enter_context(mock.patch.object(radarr_sonarr_sync, "reconcile_arr_deletions"))
+                        stack.enter_context(mock.patch.object(radarr_sonarr_sync, "_api_request", side_effect=_mock_arr_push))
+                        media_watcher._push_item_to_radarr_or_sonarr("show", {"title": "Severance", "year": 2022, "ids": {"tvdb": 444}})
+                        self.assertTrue(settings_manager._sync_sonarr_import_list_monitor(strat))
+
+                    self.assertEqual(pushed[0]["addOptions"]["monitor"], expected_monitor)
+                    self.assertEqual(pushed[0]["monitorNewItems"], expected_new)
+                    self.assertEqual(il_puts[0]["shouldMonitor"], expected_monitor)
+                    self.assertEqual(il_puts[0]["monitorNewItems"], expected_new)
+
+                # 2. first_season_progressive auto-monitors Season 2 once Season 1 has <=2 eps left & persists once
+                sonarr_calls_s1 = []
+                series_s1 = {
+                    "id": 88,
+                    "tvdbId": 444,
+                    "title": "Severance",
+                    "monitored": True,
+                    "seasons": [{"seasonNumber": 1, "monitored": True}, {"seasonNumber": 2, "monitored": False}],
+                }
+                eps_s1 = [
+                    {"id": 1, "seasonNumber": 1, "episodeNumber": 1, "airDateUtc": "2022-02-18T05:00:00Z", "monitored": True, "hasFile": True},
+                    {"id": 2, "seasonNumber": 1, "episodeNumber": 2, "airDateUtc": "2022-02-25T05:00:00Z", "monitored": True, "hasFile": True},
+                    {"id": 3, "seasonNumber": 1, "episodeNumber": 3, "airDateUtc": "2022-03-04T05:00:00Z", "monitored": True, "hasFile": True},
+                    {"id": 4, "seasonNumber": 2, "episodeNumber": 1, "airDateUtc": "2025-01-17T05:00:00Z", "monitored": False, "hasFile": False},
+                    {"id": 5, "seasonNumber": 2, "episodeNumber": 2, "airDateUtc": "2025-01-24T05:00:00Z", "monitored": False, "hasFile": False},
+                    {"id": 6, "seasonNumber": 2, "episodeNumber": 3, "airDateUtc": "2099-01-01T05:00:00Z", "monitored": False, "hasFile": False},
+                ]
+
+                def _mock_arr_s1(base_url, api_key, endpoint, method="GET", payload=None, timeout=5):
+                    sonarr_calls_s1.append((method, endpoint, payload))
+                    if endpoint == "/api/v3/series":
+                        return [series_s1]
+                    if endpoint.startswith("/api/v3/episode?seriesId="):
+                        return eps_s1
+                    return {}
+
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(mock.patch.object(features, "get_features", return_value={"media_server": "plex"}))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "_get_api_key", return_value="arrkey"))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "_is_service_online", return_value=True))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "is_media_excluded", return_value=False))
+                    stack.enter_context(mock.patch.object(media_watcher, "_collect_watched_tv_episodes_map", return_value=({444: {(1, 1), (1, 2)}}, {}, True)))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "_api_request", side_effect=_mock_arr_s1))
+                    pf1 = media_watcher.advance_tv_series_progress("first_season_progressive")
+                    pf2 = media_watcher.advance_tv_series_progress("first_season_progressive")
+
+                self.assertEqual(pf1["seasons_monitored"], 1)
+                self.assertEqual(pf2["seasons_monitored"], 0)
+                self.assertTrue(any(m == "PUT" and e == "/api/v3/series/88" and any(s["seasonNumber"] == 2 and s["monitored"] for s in p["seasons"]) for m, e, p in sonarr_calls_s1))
+                ep_mon_s1 = [p for m, e, p in sonarr_calls_s1 if m == "PUT" and e == "/api/v3/episode/monitor"]
+                self.assertEqual(ep_mon_s1[0]["episodeIds"], [4, 5])  # excludes unaired 2099 ep
+                self.assertTrue(any(m == "POST" and e == "/api/v3/command" and p.get("name") == "SeasonSearch" and p.get("seasonNumber") == 2 for m, e, p in sonarr_calls_s1))
+
+                # 3. pilot_progressive monitors ONLY next `buffer=2` aired episodes across season boundary
+                sonarr_calls_p = []
+                series_p = {"id": 89, "tvdbId": 555, "title": "Pluri", "monitored": True, "seasons": [{"seasonNumber": 1, "monitored": False}, {"seasonNumber": 2, "monitored": False}]}
+                eps_p = [
+                    {"id": 11, "seasonNumber": 1, "episodeNumber": 1, "airDateUtc": "2024-01-01T00:00:00Z", "monitored": True, "hasFile": True},
+                    {"id": 12, "seasonNumber": 1, "episodeNumber": 2, "airDateUtc": "2024-01-08T00:00:00Z", "monitored": False, "hasFile": False},
+                    {"id": 13, "seasonNumber": 2, "episodeNumber": 1, "airDateUtc": "2024-02-01T00:00:00Z", "monitored": False, "hasFile": False},
+                    {"id": 14, "seasonNumber": 2, "episodeNumber": 2, "airDateUtc": "2024-02-08T00:00:00Z", "monitored": False, "hasFile": False},
+                ]
+
+                def _mock_arr_p(base_url, api_key, endpoint, method="GET", payload=None, timeout=5):
+                    sonarr_calls_p.append((method, endpoint, payload))
+                    if endpoint == "/api/v3/series":
+                        return [series_p]
+                    if endpoint.startswith("/api/v3/episode?seriesId="):
+                        return eps_p
+                    return {}
+
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(mock.patch.object(features, "get_features", return_value={"media_server": "plex"}))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "_get_api_key", return_value="arrkey"))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "_is_service_online", return_value=True))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "is_media_excluded", return_value=False))
+                    stack.enter_context(mock.patch.object(media_watcher, "_collect_watched_tv_episodes_map", return_value=({555: {(1, 1)}}, {}, True)))
+                    stack.enter_context(mock.patch.object(radarr_sonarr_sync, "_api_request", side_effect=_mock_arr_p))
+                    pf_p1 = media_watcher.advance_tv_series_progress("pilot_progressive", prefetch_buffer=2)
+                    pf_p2 = media_watcher.advance_tv_series_progress("pilot_progressive", prefetch_buffer=2)
+
+                self.assertEqual(pf_p1["episodes_monitored"], 2)
+                self.assertEqual(pf_p2["episodes_monitored"], 0)
+                ep_mon_p = [p for m, e, p in sonarr_calls_p if m == "PUT" and e == "/api/v3/episode/monitor"]
+                self.assertEqual(ep_mon_p[0]["episodeIds"], [12, 13])
+                self.assertTrue(any(m == "POST" and e == "/api/v3/command" and p.get("name") == "EpisodeSearch" and p.get("episodeIds") == [12, 13] for m, e, p in sonarr_calls_p))
+            finally:
+                radarr_sonarr_sync.STATE_FILE = orig_sync_state
+                settings_manager.CONFIG_PROPERTIES_PATH = orig_cfg
+                media_watcher.MAINTENANCE_STATE_FILE = orig_maint
 
     def test_no_personal_leaks_in_tracked_files(self):
         import re
