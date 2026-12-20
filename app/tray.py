@@ -233,7 +233,7 @@ class PodMediaTrayApp:
         time.sleep(1.0)
         while not self._stop_poller:
             self._refresh_state_once()
-            for _ in range(6):
+            for _ in range(8):
                 if self._stop_poller:
                     return
                 time.sleep(1.0)

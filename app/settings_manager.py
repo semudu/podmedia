@@ -394,6 +394,16 @@ def _normalize_movie_keep_rating(value):
     return 10
 
 
+def _normalize_stalled_torrent_hours(value):
+    try:
+        ival = int(value)
+        if ival in (0, 1, 3, 6, 12):
+            return ival
+    except Exception:
+        pass
+    return 3
+
+
 def _sync_sonarr_import_list_monitor(strategy):
     """Aligns Sonarr Import List shouldMonitor and monitorNewItems with tv_download_strategy."""
     target_monitor = "all" if strategy == "all" else ("pilot" if strategy == "pilot_progressive" else "firstSeason")
@@ -518,6 +528,9 @@ def get_settings():
         tv_buffer = max(1, min(10, int(cfg.get("automation", "tv_prefetch_buffer", fallback="3") or 3)))
     except Exception:
         tv_buffer = 3
+    stalled_torrent_hours = _normalize_stalled_torrent_hours(
+        cfg.get("automation", "stalled_torrent_hours", fallback="3")
+    )
 
     return {
         "server_port": cfg.getint("server", "port", fallback=3000),
@@ -528,6 +541,7 @@ def get_settings():
         "watched_tv_action": watched_tv_action,
         "tv_download_strategy": tv_strategy,
         "tv_prefetch_buffer": tv_buffer,
+        "stalled_torrent_hours": stalled_torrent_hours,
         "movie_quality_preset": movie_quality_preset,
         "tv_quality_preset": tv_quality_preset,
         "disk_wake_policy": cfg.get("automation", "disk_wake_policy", fallback="media_only"),
@@ -632,6 +646,11 @@ def save_settings(payload):
         tv_prefetch_buffer = max(1, min(10, int(raw_buf or 3)))
     except Exception:
         tv_prefetch_buffer = 3
+    stalled_torrent_hours = (
+        _normalize_stalled_torrent_hours(payload.get("stalled_torrent_hours"))
+        if "stalled_torrent_hours" in payload
+        else _normalize_stalled_torrent_hours(cfg.get("automation", "stalled_torrent_hours", fallback="3"))
+    )
 
     import arr_profiles
     old_movie_preset = arr_profiles.normalize_quality_preset(
@@ -676,6 +695,7 @@ def save_settings(payload):
     cfg.set("automation", "watched_tv_action", watched_tv_action)
     cfg.set("automation", "tv_download_strategy", tv_download_strategy)
     cfg.set("automation", "tv_prefetch_buffer", str(tv_prefetch_buffer))
+    cfg.set("automation", "stalled_torrent_hours", str(stalled_torrent_hours))
     cfg.set("automation", "movie_quality_preset", movie_quality_preset)
     cfg.set("automation", "tv_quality_preset", tv_quality_preset)
     cfg.set("automation", "disk_wake_policy", disk_wake)
@@ -762,6 +782,7 @@ def save_settings(payload):
             media_watcher.watcher_instance.watched_tv_action = watched_tv_action
             media_watcher.watcher_instance.tv_download_strategy = tv_download_strategy
             media_watcher.watcher_instance.tv_prefetch_buffer = tv_prefetch_buffer
+            media_watcher.watcher_instance.stalled_torrent_hours = stalled_torrent_hours
             media_watcher.watcher_instance.delete_disliked_music = delete_disliked_music
             media_watcher.watcher_instance.sync_music_ratings = sync_music_ratings
             media_watcher.watcher_instance.music_discovery_schedule = disc_sched
@@ -886,6 +907,7 @@ def reset_to_defaults():
         "watched_tv_action": "keep",
         "tv_download_strategy": "first_season_progressive",
         "tv_prefetch_buffer": 3,
+        "stalled_torrent_hours": 3,
         "movie_quality_preset": "balanced_1080p",
         "tv_quality_preset": "balanced_1080p",
         "disk_wake_policy": "media_only",
@@ -959,4 +981,6 @@ def restart_services_generator(target_csv=""):
             for log in podman_manager.run_command_generator(f"{rt_cli} restart {cname}"):
                 yield log
 
+    container_runtime.clear_running_cache()
+    podman_manager.clear_mount_mode_cache()
     yield "\n[✓] SERVİSLER YENİDEN BAŞLATILDI — Ayarlar aktif!\n"

@@ -81,6 +81,17 @@ MEDIA_SERVER_EXTERNAL_CONTAINERS = {
 
 _disk_info_cache_lock = threading.Lock()
 _disk_pending_cache = {"ts": 0.0, "movies_gb": 0.0, "series_gb": 0.0, "total_gb": 0.0}
+_mount_mode_cache_lock = threading.Lock()
+_mount_mode_cache = {}
+
+
+def clear_mount_mode_cache(cname=None):
+    """Clears cached container mount mode ('stub' / 'external') for one or all containers."""
+    with _mount_mode_cache_lock:
+        if cname is None:
+            _mount_mode_cache.clear()
+        else:
+            _mount_mode_cache.pop(cname, None)
 
 EXTERNAL_DISK_PROBE_PATHS = {
     'media_center_plex': '/media_external',
@@ -475,20 +486,28 @@ def ensure_network():
             yield line
 
 
-def get_container_mount_mode(cname):
+def get_container_mount_mode(cname, max_age=30.0):
     """Returns 'stub' if container binds media_external_stub, 'external' if it binds an external drive, or None."""
+    now = time.time()
+    if max_age > 0:
+        with _mount_mode_cache_lock:
+            cached = _mount_mode_cache.get(cname)
+            if cached and (now - cached[0]) < max_age:
+                return cached[1]
     mounts_str = container_runtime.inspect_format(cname, '{{range .Mounts}}{{.Source}} {{end}}')
     if mounts_str:
-        if 'media_external_stub' in mounts_str:
-            return 'stub'
-        return 'external'
+        mode = 'stub' if 'media_external_stub' in mounts_str else 'external'
+        with _mount_mode_cache_lock:
+            _mount_mode_cache[cname] = (now, mode)
+        return mode
+    clear_mount_mode_cache(cname)
     return None
 
 
 def get_containers_using_external_disk(running_names=None):
     """Returns list of currently running containers that actually hold an external-disk mount (excluding stub mounts)."""
     if running_names is None:
-        running_names = container_runtime.list_running_containers('media_center_')
+        running_names = container_runtime.list_running_containers('media_center_', max_age=2.5)
     else:
         running_names = set(running_names)
 
@@ -510,9 +529,13 @@ def get_plex_disk_mode(media_server_running=None):
     return get_container_mount_mode(ms_container) or 'external'
 
 
-def get_container_states():
+def get_container_states(max_age=0.0):
     """Queries running containers and computes activity mode states (intent-aware for shared Plex/Jellyfin)."""
-    running_set = container_runtime.list_running_containers(prefix="")
+    running_set = (
+        container_runtime.list_running_containers(prefix="", max_age=max_age)
+        if max_age
+        else container_runtime.list_running_containers(prefix="")
+    )
     states = {c: (c in running_set) for c in ALL_CONTAINERS}
     feats = features.get_features()
     ms_container = get_active_media_server_container()
@@ -596,11 +619,15 @@ def ensure_external_mounts(use_external_disk=True, target_containers=None):
             if mounts_str and not any(tok in mounts_norm for tok in expected_mount_tokens):
                 yield f"[i] Updating storage mount binding for {cname}...\n"
                 container_runtime.remove_container(cname, force=True)
+                clear_mount_mode_cache(cname)
+                container_runtime.clear_running_cache()
             elif mounts_str and use_external_disk and expected_mount_tokens != ("media_external_stub",) and cname in running_containers:
                 probe_path = EXTERNAL_DISK_PROBE_PATHS.get(cname)
                 if vm_remounted or (probe_path and not container_runtime.is_container_path_healthy(cname, probe_path)):
                     yield f"[i] Refreshing stale external storage mount for {cname}...\n"
                     container_runtime.remove_container(cname, force=True)
+                    clear_mount_mode_cache(cname)
+                    container_runtime.clear_running_cache()
     except Exception as e:
         print("Error ensuring external mounts:", e)
 
@@ -760,6 +787,8 @@ def reconcile_modes(active_modes):
             except Exception:
                 pass
 
+    container_runtime.clear_running_cache()
+    clear_mount_mode_cache()
     for log in release_external_mounts_with_logs():
         yield log
     yield "\n[✓] ACTION COMPLETED SUCCESSFULLY!\n"
@@ -854,6 +883,7 @@ def stop_all_containers_sync(power_down=True):
             if containers:
                 container_runtime.stop_containers(containers, timeout_sec=6)
         container_runtime.clear_running_cache()
+        clear_mount_mode_cache()
         release_external_mounts(power_down=power_down)
     except Exception as e:
         print("Error during sync container cleanup:", e)
@@ -876,6 +906,7 @@ def stop_all_containers(power_down=None):
     else:
         yield f"[i] {rt_cli.capitalize()} runtime is already offline.\n"
     container_runtime.clear_running_cache()
+    clear_mount_mode_cache()
     for log in release_external_mounts_with_logs(power_down=power_down):
         yield log
     yield "\n[✓] ALL SERVICES STOPPED (External disk released)!\n"
@@ -983,6 +1014,8 @@ def start_single_app(app_name):
                     media_watcher.trigger_import_list_sync_on_startup(app_name)
                 except Exception:
                     pass
+        container_runtime.clear_running_cache()
+        clear_mount_mode_cache(cname)
         yield f"\n[✓] '{app_name.upper()}' STARTED SUCCESSFULLY!\n"
     else:
         yield f"[X] Unknown service: {app_name}\n"
@@ -1005,6 +1038,8 @@ def stop_single_app(app_name):
             yield "[-] Stopping PlexTraktSync companion service (media_center_plextraktsync)...\n"
             for log in run_command_generator(f'{rt_cli} stop media_center_plextraktsync'):
                 yield log
+    container_runtime.clear_running_cache()
+    clear_mount_mode_cache(container_name)
     for log in release_external_mounts_with_logs():
         yield log
     yield f"\n[✓] '{app_name.upper()}' STOPPED SUCCESSFULLY!\n"

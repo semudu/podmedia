@@ -646,11 +646,13 @@
         if (rowsEl) {
             rowsEl.innerHTML = activeItems.map(it => {
                 const safeName = String(it.name || '').replace(/[<>&"]/g, '');
+                const pct = Math.max(0, Math.min(100, Number(it.progress || 0)));
+                const spd = Math.max(0, Number(it.speed_mbps || 0));
                 return `
                 <div class="live-dl-mini-item">
-                    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:55%;">${safeName}</span>
-                    <div class="live-dl-mini-bar"><div class="live-dl-mini-fill" style="width:${Math.min(100, it.progress || 0)}%"></div></div>
-                    <span style="font-family:'JetBrains Mono',monospace;white-space:nowrap;">${it.progress}% · ${it.speed_mbps} MB/s</span>
+                    <span class="live-dl-mini-title" title="${safeName}">${safeName}</span>
+                    <div class="live-dl-mini-bar"><div class="live-dl-mini-fill" style="width:${pct}%"></div></div>
+                    <span class="live-dl-mini-meta">${pct.toFixed(1)}% · ${spd.toFixed(2)} MB/s</span>
                 </div>`;
             }).join('');
         }
@@ -674,6 +676,7 @@
         if (el('set-subtitle-languages')) el('set-subtitle-languages').value = s.subtitle_languages || 'tr,en';
         if (el('set-movie-quality-preset')) el('set-movie-quality-preset').value = s.movie_quality_preset || 'balanced_1080p';
         if (el('set-tv-quality-preset')) el('set-tv-quality-preset').value = s.tv_quality_preset || 'balanced_1080p';
+        if (el('set-stalled-torrent-hours')) el('set-stalled-torrent-hours').value = String(s.stalled_torrent_hours ?? 3);
         if (el('apply-quality-existing-msg')) {
             el('apply-quality-existing-msg').innerText = '';
             el('apply-quality-existing-msg').style.color = '';
@@ -718,6 +721,7 @@
             subtitle_languages: (el('set-subtitle-languages')?.value || 'tr,en').trim(),
             movie_quality_preset: (el('set-movie-quality-preset')?.value || 'balanced_1080p').trim(),
             tv_quality_preset: (el('set-tv-quality-preset')?.value || 'balanced_1080p').trim(),
+            stalled_torrent_hours: parseInt(el('set-stalled-torrent-hours')?.value ?? '3', 10),
             bazarr_archive_schedule: (el('set-bazarr-archive-schedule')?.value || 'weekly').trim(),
             bazarr_opensubtitles_user: (el('set-bazarr-os-user')?.value || '').trim(),
             bazarr_opensubtitles_pass: (el('set-bazarr-os-pass')?.value || '').trim(),

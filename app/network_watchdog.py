@@ -15,6 +15,16 @@ import features
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NETWORK_STATE_FILE = os.path.join(PROJECT_ROOT, "run", "network_state.json")
 
+_ts_cache_lock = threading.Lock()
+_ts_cache = {"ts": 0.0, "data": None}
+
+
+def clear_network_cache():
+    """Clears the cached Tailscale status so the next check queries the CLI live."""
+    with _ts_cache_lock:
+        _ts_cache["ts"] = 0.0
+        _ts_cache["data"] = None
+
 
 def _subproc_kwargs():
     kwargs = {}
@@ -35,8 +45,14 @@ def detect_lan_ip():
         return "127.0.0.1"
 
 
-def get_tailscale_status():
-    """Detects whether Tailscale CLI is installed, logged in, and extracts Tailscale IPv4 + MagicDNS name."""
+def get_tailscale_status(force=False):
+    """Detects whether Tailscale CLI is installed, logged in, and extracts Tailscale IPv4 + MagicDNS name (30s cache)."""
+    now = time.time()
+    if not force:
+        with _ts_cache_lock:
+            if _ts_cache["data"] is not None and (now - _ts_cache["ts"]) < 30.0:
+                return dict(_ts_cache["data"])
+
     info = {
         "installed": False,
         "connected": False,
@@ -54,6 +70,9 @@ def get_tailscale_status():
                 ts_bin = cand
                 break
     if not ts_bin:
+        with _ts_cache_lock:
+            _ts_cache["ts"] = time.time()
+            _ts_cache["data"] = dict(info)
         return info
 
     info["installed"] = True
@@ -73,13 +92,16 @@ def get_tailscale_status():
             info["connected"] = (info["backend_state"] == "Running" and bool(info["ip"]))
     except Exception:
         pass
+    with _ts_cache_lock:
+        _ts_cache["ts"] = time.time()
+        _ts_cache["data"] = dict(info)
     return info
 
 
-def get_network_summary():
+def get_network_summary(force=False):
     """Returns combined LAN IP, Tailscale status, and whether advertised IPs match current host IPs."""
     lan_ip = detect_lan_ip()
-    ts = get_tailscale_status()
+    ts = get_tailscale_status(force=True) if force else get_tailscale_status()
     feats = features.get_features()
     port = 3000
     try:
@@ -264,7 +286,7 @@ def sync_plex_account_webhooks_ip(new_lan_ip, old_lan_ip=None):
 def sync_network_configuration(include_tailscale=None, old_lan_ip=None):
     """Synchronizes current LAN IP (and optional Tailscale IP) across Plex/Jellyfin, *arr AllowedHosts, Bazarr, and PlexTraktSync."""
     lan_ip = detect_lan_ip()
-    ts = get_tailscale_status()
+    ts = get_tailscale_status(force=True)
     feats = features.get_features()
     if include_tailscale is None:
         include_tailscale = feats.get("tailscale_enabled", False) or ts["connected"]

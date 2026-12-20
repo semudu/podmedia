@@ -533,7 +533,7 @@ class AppHandler(BaseHTTPRequestHandler):
             import network_watchdog
             import app_updater
             feats = features.get_features()
-            containers, groups = podman_manager.get_container_states()
+            containers, groups = podman_manager.get_container_states(max_age=2.5)
             if not is_busy:
                 for m in podman_manager.VALID_MODES:
                     if groups.get(m):

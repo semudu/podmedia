@@ -2289,7 +2289,9 @@ class TestPodMediaV1Core(unittest.TestCase):
                     'id="set-movie-quality-preset"',
                     'id="set-tv-quality-preset"',
                     'id="btn-apply-quality-existing"',
-                    'v1_extensions.js?v=1.3.0',
+                    'id="set-stalled-torrent-hours"',
+                    'v1_extensions.css?v=1.2.6',
+                    'v1_extensions.js?v=1.3.1',
                 ):
                     self.assertIn(marker, html)
             finally:
@@ -2945,6 +2947,213 @@ class TestPodMediaV1Core(unittest.TestCase):
                 stopped = container_runtime.list_running_containers("media_center_")
             self.assertEqual(stopped, set())
         finally:
+            container_runtime.clear_running_cache()
+
+    def test_stalled_torrent_recovery_and_safety_guards(self):
+        import contextlib
+        import io
+        import json
+        import types
+        import features
+        import media_watcher
+        import radarr_sonarr_sync
+        import settings_manager
+
+        orig_rdir = radarr_sonarr_sync.RADARR_DIR
+        orig_sdir = radarr_sonarr_sync.SONARR_DIR
+        orig_sm_cfg = settings_manager.CONFIG_PROPERTIES_PATH
+        orig_f_cfg = features.CONFIG_FILE
+        with tempfile.TemporaryDirectory() as tmpdir:
+            try:
+                rdir = os.path.join(tmpdir, "radarr")
+                sdir = os.path.join(tmpdir, "sonarr")
+                os.makedirs(rdir, exist_ok=True)
+                os.makedirs(sdir, exist_ok=True)
+                with open(os.path.join(rdir, "config.xml"), "w", encoding="utf-8") as fp:
+                    fp.write("<Config><ApiKey>rkey_stall</ApiKey></Config>")
+                with open(os.path.join(sdir, "config.xml"), "w", encoding="utf-8") as fp:
+                    fp.write("<Config><ApiKey>skey_stall</ApiKey></Config>")
+                radarr_sonarr_sync.RADARR_DIR = rdir
+                radarr_sonarr_sync.SONARR_DIR = sdir
+
+                now = 1_800_000_000
+                fake_torrents = [
+                    {
+                        "hash": "AABB11", "name": "Amanda 2018", "category": "radarr",
+                        "state": "forcedDL", "progress": 0.9445, "dlspeed": 0, "num_seeds": 0,
+                        "availability": 0.944, "last_activity": now - 5 * 3600, "added_on": now - 6 * 3600,
+                    },
+                    {
+                        "hash": "CCDD22", "name": "Show S01 Pack", "category": "tv-sonarr",
+                        "state": "stalledDL", "progress": 0.03, "dlspeed": 0, "num_seeds": 0,
+                        "availability": 0.03, "last_activity": now - 40 * 60, "added_on": now - 45 * 60,
+                    },
+                    {
+                        "hash": "EEFF33", "name": "Healthy Available", "category": "radarr",
+                        "state": "stalledDL", "progress": 0.45, "dlspeed": 0, "num_seeds": 0,
+                        "availability": 1.0, "last_activity": now - 8 * 3600, "added_on": now - 8 * 3600,
+                    },
+                    {
+                        "hash": "112233", "name": "Actively Downloading", "category": "radarr",
+                        "state": "downloading", "progress": 0.50, "dlspeed": 500000, "num_seeds": 0,
+                        "availability": 0.50, "last_activity": now - 5 * 3600, "added_on": now - 6 * 3600,
+                    },
+                    {
+                        "hash": "445566", "name": "Paused Item", "category": "radarr",
+                        "state": "pausedDL", "progress": 0.20, "dlspeed": 0, "num_seeds": 0,
+                        "availability": 0.20, "last_activity": now - 8 * 3600, "added_on": now - 8 * 3600,
+                    },
+                    {
+                        "hash": "778899", "name": "Other Category", "category": "music",
+                        "state": "stalledDL", "progress": 0.20, "dlspeed": 0, "num_seeds": 0,
+                        "availability": 0.20, "last_activity": now - 8 * 3600, "added_on": now - 8 * 3600,
+                    },
+                    {
+                        "hash": "990011", "name": "Too Recent High Pct", "category": "radarr",
+                        "state": "stalledDL", "progress": 0.60, "dlspeed": 0, "num_seeds": 0,
+                        "availability": 0.60, "last_activity": now - 2 * 3600, "added_on": now - 2 * 3600,
+                    },
+                ]
+
+                class _FakeResp(io.BytesIO):
+                    def __enter__(self):
+                        return self
+                    def __exit__(self, *args):
+                        self.close()
+
+                api_calls = []
+
+                def _mock_arr_req(base_url, key, endpoint, method="GET", payload=None, timeout=4):
+                    api_calls.append((base_url, method, endpoint, payload))
+                    if endpoint.startswith("/api/v3/queue?"):
+                        if "7878" in base_url:
+                            return {"records": [{"id": 101, "downloadId": "aabb11"}]}
+                        return {"records": [
+                            {"id": 201, "downloadId": "ccdd22"},
+                            {"id": 202, "downloadId": "CCDD22"},
+                        ]}
+                    return {}
+
+                with mock.patch.object(media_watcher.time, "time", return_value=now), \
+                     mock.patch.object(media_watcher.urllib.request, "urlopen", side_effect=lambda req, timeout=5: _FakeResp(json.dumps(fake_torrents).encode("utf-8"))), \
+                     mock.patch.object(radarr_sonarr_sync, "_api_request", side_effect=_mock_arr_req):
+                    disabled_res = media_watcher.recover_stalled_torrents(stalled_hours=0)
+                    self.assertEqual(disabled_res["status"], "disabled")
+                    self.assertEqual(api_calls, [])
+
+                    res = media_watcher.recover_stalled_torrents(stalled_hours=3)
+
+                self.assertEqual(res["status"], "ok")
+                self.assertEqual(res["checked"], 7)
+                self.assertEqual(len(res["recovered"]), 2)
+                self.assertEqual([r["name"] for r in res["recovered"]], ["Amanda 2018", "Show S01 Pack"])
+                self.assertEqual(res["skipped"], 5)
+
+                del_calls = [c for c in api_calls if c[1] == "DELETE"]
+                self.assertEqual(len(del_calls), 2)
+                self.assertEqual(
+                    del_calls[0],
+                    ("http://127.0.0.1:7878", "DELETE", "/api/v3/queue/101?removeFromClient=true&blocklist=true&skipRedownload=false", None),
+                )
+                self.assertEqual(
+                    del_calls[1],
+                    ("http://127.0.0.1:8989", "DELETE", "/api/v3/queue/bulk?removeFromClient=true&blocklist=true&skipRedownload=false", {"ids": [201, 202]}),
+                )
+
+                # Verify settings persistence + live watcher update
+                cfg_path = os.path.join(tmpdir, "config.properties")
+                settings_manager.CONFIG_PROPERTIES_PATH = cfg_path
+                features.CONFIG_FILE = cfg_path
+                dummy_watcher = types.SimpleNamespace(stalled_torrent_hours=3)
+                orig_watcher = media_watcher.watcher_instance
+                media_watcher.watcher_instance = dummy_watcher
+                try:
+                    with contextlib.ExitStack() as stack:
+                        stack.enter_context(mock.patch.object(settings_manager, "PLEX_ENV_PATH", os.path.join(tmpdir, "plex.env")))
+                        stack.enter_context(mock.patch.object(settings_manager, "TRAKT_YML_PATH", os.path.join(tmpdir, "trakt.yml")))
+                        stack.enter_context(mock.patch.object(settings_manager, "SLSKD_YML_PATH", os.path.join(tmpdir, "slskd.yml")))
+                        stack.enter_context(mock.patch.object(settings_manager, "ARR_CONFIGS", []))
+                        stack.enter_context(mock.patch.object(settings_manager, "_sync_sonarr_import_list_monitor"))
+                        stack.enter_context(mock.patch.object(settings_manager.podman_manager, "get_containers_using_external_disk", return_value=[]))
+                        stack.enter_context(mock.patch.object(settings_manager.podman_manager, "release_external_mounts"))
+                        self.assertEqual(settings_manager.get_settings()["stalled_torrent_hours"], 3)
+                        saved = settings_manager.save_settings({"stalled_torrent_hours": 6})
+                        self.assertEqual(saved["settings"]["stalled_torrent_hours"], 6)
+                        self.assertEqual(settings_manager.get_settings()["stalled_torrent_hours"], 6)
+                        self.assertEqual(dummy_watcher.stalled_torrent_hours, 6)
+                finally:
+                    media_watcher.watcher_instance = orig_watcher
+            finally:
+                radarr_sonarr_sync.RADARR_DIR = orig_rdir
+                radarr_sonarr_sync.SONARR_DIR = orig_sdir
+                settings_manager.CONFIG_PROPERTIES_PATH = orig_sm_cfg
+                features.CONFIG_FILE = orig_f_cfg
+
+    def test_polling_caches_reduce_subprocess_churn(self):
+        import json
+        import types
+        import container_runtime
+        import network_watchdog
+        import podman_manager
+
+        network_watchdog.clear_network_cache()
+        podman_manager.clear_mount_mode_cache()
+        container_runtime.clear_running_cache()
+        try:
+            ts_payload = json.dumps({
+                "BackendState": "Running",
+                "Self": {"TailscaleIPs": ["100.64.0.10"], "DNSName": "podmedia-host.ts.net."},
+            })
+            with mock.patch.object(network_watchdog.shutil, "which", return_value="tailscale"), \
+                 mock.patch.object(
+                     network_watchdog.subprocess,
+                     "run",
+                     return_value=types.SimpleNamespace(returncode=0, stdout=ts_payload),
+                 ) as ts_run:
+                st1 = network_watchdog.get_tailscale_status()
+                st2 = network_watchdog.get_tailscale_status()
+                self.assertEqual(st1["ip"], "100.64.0.10")
+                self.assertEqual(st2["dns_name"], "podmedia-host.ts.net")
+                self.assertEqual(ts_run.call_count, 1)
+
+                st3 = network_watchdog.get_tailscale_status(force=True)
+                self.assertEqual(st3["connected"], True)
+                self.assertEqual(ts_run.call_count, 2)
+
+                network_watchdog.clear_network_cache()
+                network_watchdog.get_tailscale_status()
+                self.assertEqual(ts_run.call_count, 3)
+
+            with mock.patch.object(
+                container_runtime,
+                "inspect_format",
+                side_effect=["media_external_stub", "F:/media"],
+            ) as mock_inspect:
+                self.assertEqual(podman_manager.get_container_mount_mode("media_center_plex"), "stub")
+                self.assertEqual(podman_manager.get_container_mount_mode("media_center_plex"), "stub")
+                self.assertEqual(mock_inspect.call_count, 1)
+                podman_manager.clear_mount_mode_cache("media_center_plex")
+                self.assertEqual(podman_manager.get_container_mount_mode("media_center_plex"), "external")
+                self.assertEqual(mock_inspect.call_count, 2)
+
+            with mock.patch.object(container_runtime, "cli", return_value="podman"), \
+                 mock.patch.object(
+                     container_runtime.subprocess,
+                     "run",
+                     return_value=types.SimpleNamespace(returncode=0, stdout="media_center_plex\n"),
+                 ) as ps_run:
+                s1 = container_runtime.list_running_containers("media_center_", max_age=3.0)
+                s2 = container_runtime.list_running_containers("media_center_", max_age=3.0)
+                self.assertEqual(s1, {"media_center_plex"})
+                self.assertEqual(s2, {"media_center_plex"})
+                self.assertEqual(ps_run.call_count, 1)
+
+                # Explicit live query (max_age=0.0) always refreshes
+                container_runtime.list_running_containers("media_center_")
+                self.assertEqual(ps_run.call_count, 2)
+        finally:
+            network_watchdog.clear_network_cache()
+            podman_manager.clear_mount_mode_cache()
             container_runtime.clear_running_cache()
 
     def test_no_personal_leaks_in_tracked_files(self):

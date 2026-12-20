@@ -20,7 +20,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/web/base.css?v=1.2.8">
-    <link rel="stylesheet" href="/web/v1_extensions.css?v=1.2.5">
+    <link rel="stylesheet" href="/web/v1_extensions.css?v=1.2.6">
 </head>
 <body>
 
@@ -679,6 +679,16 @@
                             </div>
                             <button type="button" class="btn btn-sm" id="btn-apply-quality-existing" onclick="PodMediaV1.applyQualityProfilesToExisting()" data-i18n="applyQualityExistingBtn">Mevcut Kütüphaneye Uygula</button>
                         </div>
+                        <div class="field" id="set-field-stalled-torrent-hours" style="grid-column: 1 / -1;">
+                            <label for="set-stalled-torrent-hours" data-i18n="lblStalledTorrentHours">Ölü Torrent Otomatik Yenileme</label>
+                            <select id="set-stalled-torrent-hours">
+                                <option value="3" data-i18n="optStalled3h">3 Saat 0 Kaynakta Kaldıysa Değiştir (Önerilen • %10 altı 30 dk)</option>
+                                <option value="1" data-i18n="optStalled1h">1 Saat 0 Kaynakta Kaldıysa Değiştir</option>
+                                <option value="6" data-i18n="optStalled6h">6 Saat 0 Kaynakta Kaldıysa Değiştir</option>
+                                <option value="12" data-i18n="optStalled12h">12 Saat 0 Kaynakta Kaldıysa Değiştir</option>
+                                <option value="0" data-i18n="optStalledOff">Kapalı (Torrentleri manuel yönet)</option>
+                            </select>
+                        </div>
                     </div>
                 </div>
 
@@ -1156,6 +1166,12 @@
                 optQual4k: '4K UHD + 1080p Yedek',
                 lblApplyQualityExisting: 'Seçilen profili mevcut film ve dizilere de uygula',
                 applyQualityExistingBtn: 'Mevcut Kütüphaneye Uygula',
+                lblStalledTorrentHours: 'Ölü Torrent Otomatik Yenileme',
+                optStalledOff: 'Kapalı (Torrentleri manuel yönet)',
+                optStalled1h: '1 Saat 0 Kaynakta Kaldıysa Değiştir',
+                optStalled3h: '3 Saat 0 Kaynakta Kaldıysa Değiştir (Önerilen • %10 altı 30 dk)',
+                optStalled6h: '6 Saat 0 Kaynakta Kaldıysa Değiştir',
+                optStalled12h: '12 Saat 0 Kaynakta Kaldıysa Değiştir',
                 setGroupDownloads: 'İndirme, Hız & Kütüphane',
                 setGroupNetwork: 'Plex, Trakt & Ağ',
                 setGroupMusic: 'Müzik & Slskd',
@@ -1438,6 +1454,12 @@
                 optQual4k: '4K UHD + 1080p Fallback',
                 lblApplyQualityExisting: 'Apply selected profiles to existing library movies & shows',
                 applyQualityExistingBtn: 'Apply to Existing Library',
+                lblStalledTorrentHours: 'Auto-Replace Dead Stalled Torrents',
+                optStalledOff: 'Off (Manage stalled torrents manually)',
+                optStalled1h: 'Replace after 1h with 0 seeds & <100% availability',
+                optStalled3h: 'Replace after 3h with 0 seeds (Recommended • 30m if <10%)',
+                optStalled6h: 'Replace after 6h with 0 seeds & <100% availability',
+                optStalled12h: 'Replace after 12h with 0 seeds & <100% availability',
                 setGroupDownloads: 'Downloads, Speed & Library',
                 setGroupNetwork: 'Plex, Trakt & Network',
                 setGroupMusic: 'Music & Slskd',
@@ -1756,7 +1778,10 @@
         /* =========================================================
            STATUS POLLING (/api/status)
            ========================================================= */
+        let _statusInFlight = false;
         async function fetchStatus() {
+            if (_statusInFlight) return;
+            _statusInFlight = true;
             try {
                 const res = await fetch('/api/status');
                 const data = await res.json();
@@ -1783,7 +1808,9 @@
                     applyLanguage();
                 }
                 updateUI(data);
-            } catch (err) {}
+            } catch (err) {} finally {
+                _statusInFlight = false;
+            }
         }
 
         function updateUI(data) {
@@ -1954,7 +1981,10 @@
         /* =========================================================
            UNIFIED HUB LIVE DATA (/api/hub/summary, search, add)
            ========================================================= */
+        let _hubInFlight = false;
         async function fetchHubSummary(force = false) {
+            if (_hubInFlight && !force) return;
+            _hubInFlight = true;
             try {
                 const res = await fetch(`/api/hub/summary${force ? '?force=1' : ''}`);
                 const data = await res.json();
@@ -1962,7 +1992,9 @@
                     lastHubSummary = data;
                     renderHubSummary(data);
                 }
-            } catch (err) {}
+            } catch (err) {} finally {
+                _hubInFlight = false;
+            }
         }
 
         function formatEta(secs) {
@@ -2812,8 +2844,14 @@
         updateDynamicServiceLinks();
         fetchStatus();
         fetchHubSummary(true);
-        window.statusPollTimer = setInterval(fetchStatus, 2500);
-        window.hubPollTimer = setInterval(() => fetchHubSummary(false), 6000);
+        window.statusPollTimer = setInterval(() => { if (!document.hidden) fetchStatus(); }, 4000);
+        window.hubPollTimer = setInterval(() => { if (!document.hidden) fetchHubSummary(false); }, 8000);
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden) {
+                fetchStatus();
+                fetchHubSummary(false);
+            }
+        });
     </script>
 
     <!-- FIRST-RUN ONBOARDING WIZARD MODAL (5-Step Complete Zero-Touch Setup) -->
@@ -3025,6 +3063,6 @@
         </div>
     </div>
 
-    <script src="/web/v1_extensions.js?v=1.3.0"></script>
+    <script src="/web/v1_extensions.js?v=1.3.1"></script>
 </body>
 </html>

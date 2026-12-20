@@ -11,12 +11,14 @@ CONFIG_FILE = os.path.join(PROJECT_ROOT, "config.properties")
 
 _runtime_cache = {"ts": 0, "info": None}
 _running_cache_lock = threading.Lock()
-_last_running_cache = {"ts": 0.0, "names": set(), "valid": False}
+_last_running_cache = {"ts": 0.0, "full_ts": 0.0, "media_ts": 0.0, "names": set(), "valid": False}
 
 
 def clear_running_cache():
     with _running_cache_lock:
         _last_running_cache["ts"] = 0.0
+        _last_running_cache["full_ts"] = 0.0
+        _last_running_cache["media_ts"] = 0.0
         _last_running_cache["names"] = set()
         _last_running_cache["valid"] = False
 
@@ -169,10 +171,19 @@ def is_machine_running():
         return False
 
 
-def list_running_containers(prefix="media_center_"):
-    """Returns set of running container names matching prefix, falling back briefly on transient CLI timeouts."""
+def list_running_containers(prefix="media_center_", max_age=0.0):
+    """Returns set of running container names matching prefix, with optional short TTL cache and timeout fallback."""
     names = set()
     pref = prefix or ""
+    if max_age and max_age > 0:
+        now_chk = time.time()
+        with _running_cache_lock:
+            if _last_running_cache["valid"]:
+                if not pref and _last_running_cache["full_ts"] > 0 and (now_chk - _last_running_cache["full_ts"] < max_age):
+                    return set(_last_running_cache["names"])
+                if pref == "media_center_" and _last_running_cache["media_ts"] > 0 and (now_chk - _last_running_cache["media_ts"] < max_age):
+                    return {n for n in _last_running_cache["names"] if n.startswith("media_center_")}
+
     try:
         cmd = [cli(), "ps", "--format", "{{.Names}}"]
         if pref:
@@ -182,13 +193,18 @@ def list_running_containers(prefix="media_center_"):
             for line in res.stdout.strip().splitlines():
                 if line.strip():
                     names.add(line.strip())
+            now_ts = time.time()
             with _running_cache_lock:
                 if not pref:
                     _last_running_cache["names"] = set(names)
+                    _last_running_cache["full_ts"] = now_ts
+                    _last_running_cache["media_ts"] = now_ts
                 else:
                     kept = {n for n in _last_running_cache["names"] if not n.startswith(pref)}
                     _last_running_cache["names"] = kept | set(names)
-                _last_running_cache["ts"] = time.time()
+                    if pref == "media_center_":
+                        _last_running_cache["media_ts"] = now_ts
+                _last_running_cache["ts"] = now_ts
                 _last_running_cache["valid"] = True
             return names
     except Exception:

@@ -13,6 +13,8 @@ _trakt_cache = {"ts": 0, "data": None}
 _summary_cache = {"ts": 0, "data": None}
 _music_cache = {"ts": 0, "data": None}
 _music_eco_cache = {"ts": 0, "data": None}
+_radarr_lib_cache = {"ts": 0.0, "data": None}
+_sonarr_lib_cache = {"ts": 0.0, "data": None}
 AUDIO_EXTS = {".flac", ".mp3", ".m4a", ".opus", ".ogg", ".wav", ".aac", ".alac", ".aiff", ".wma"}
 AURRAL_DB_PATH = os.path.join(PROJECT_ROOT, "services", "tools", "aurral", "config", "aurral.db")
 
@@ -318,7 +320,10 @@ def _get_qbittorrent_downloads():
         return {"online": False, "active_count": 0, "total_count": 0, "items": []}
 
 
-def _get_radarr_library():
+def _get_radarr_library(force=False):
+    now = time.time()
+    if not force and _radarr_lib_cache["data"] is not None and (now - _radarr_lib_cache["ts"] < 60):
+        return _radarr_lib_cache["data"]
     key = radarr_sonarr_sync._get_api_key(os.path.join(radarr_sonarr_sync.RADARR_DIR, "config.xml"))
     if not key:
         return {"online": False, "total": 0, "downloaded": 0, "missing": 0, "items": []}
@@ -346,18 +351,24 @@ def _get_radarr_library():
                 "added": m.get("added", ""),
                 "poster": poster,
             })
-        return {
+        data = {
             "online": True,
             "total": len(movies),
             "downloaded": downloaded,
             "missing": len(movies) - downloaded,
             "items": items,
         }
+        _radarr_lib_cache["ts"] = time.time()
+        _radarr_lib_cache["data"] = data
+        return data
     except Exception:
         return {"online": False, "total": 0, "downloaded": 0, "missing": 0, "items": []}
 
 
-def _get_sonarr_library():
+def _get_sonarr_library(force=False):
+    now = time.time()
+    if not force and _sonarr_lib_cache["data"] is not None and (now - _sonarr_lib_cache["ts"] < 60):
+        return _sonarr_lib_cache["data"]
     key = radarr_sonarr_sync._get_api_key(os.path.join(radarr_sonarr_sync.SONARR_DIR, "config.xml"))
     if not key:
         return {"online": False, "total": 0, "downloaded": 0, "missing": 0, "items": []}
@@ -390,20 +401,23 @@ def _get_sonarr_library():
                 "added": s.get("added", ""),
                 "poster": poster,
             })
-        return {
+        data = {
             "online": True,
             "total": len(series),
             "downloaded": downloaded,
             "missing": len(series) - downloaded,
             "items": items,
         }
+        _sonarr_lib_cache["ts"] = time.time()
+        _sonarr_lib_cache["data"] = data
+        return data
     except Exception:
         return {"online": False, "total": 0, "downloaded": 0, "missing": 0, "items": []}
 
 
 def get_hub_summary(force=False):
     now = time.time()
-    if not force and _summary_cache["data"] is not None and (now - _summary_cache["ts"] < 4):
+    if not force and _summary_cache["data"] is not None and (now - _summary_cache["ts"] < 5):
         return _summary_cache["data"]
 
     import features
@@ -413,7 +427,7 @@ def get_hub_summary(force=False):
 
     feats = features.get_features()
     provider = get_media_server_provider(feats["media_server"])
-    containers, _ = podman_manager.get_container_states()
+    containers, _ = podman_manager.get_container_states() if force else podman_manager.get_container_states(max_age=2.5)
 
     ms_running = containers.get(provider.container_name, False)
     media_server_int = provider.get_integration_info(ms_running)
@@ -426,12 +440,12 @@ def get_hub_summary(force=False):
         else {"online": False, "active_count": 0, "total_count": 0, "items": []}
     )
     radarr = (
-        _get_radarr_library()
+        _get_radarr_library(force=force)
         if (feats["enable_downloads"] and containers.get("media_center_radarr"))
         else {"online": False, "total": 0, "downloaded": 0, "missing": 0, "items": []}
     )
     sonarr = (
-        _get_sonarr_library()
+        _get_sonarr_library(force=force)
         if (feats["enable_downloads"] and containers.get("media_center_sonarr"))
         else {"online": False, "total": 0, "downloaded": 0, "missing": 0, "items": []}
     )

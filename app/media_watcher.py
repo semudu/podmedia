@@ -118,6 +118,22 @@ def _read_tv_prefetch_buffer():
     return 3
 
 
+_STALLED_TORRENT_HOURS_CHOICES = (0, 1, 3, 6, 12)
+
+
+def _read_stalled_torrent_hours():
+    """Reads auto-recovery threshold in hours for dead torrents (0 = disabled, default 3)."""
+    try:
+        cfg = _read_automation_cfg()
+        raw = cfg.get("automation", "stalled_torrent_hours", fallback="3").strip()
+        val = int(raw if raw != "" else 3)
+        if val in _STALLED_TORRENT_HOURS_CHOICES:
+            return val
+    except Exception:
+        pass
+    return 3
+
+
 class MediaWatcher(threading.Thread):
     def __init__(self, media_dir, poll_interval=3, quiet_seconds=6):
         super().__init__(daemon=True)
@@ -131,6 +147,7 @@ class MediaWatcher(threading.Thread):
         self.last_music_cleanup = 0
         self.last_bazarr_archive_check = 0
         self.last_plex_sub_sync = 0
+        self.last_stalled_check = 0
         self.import_list_sync_interval = self._load_sync_interval()
         self.watched_media_action = _read_watched_media_action()
         self.watched_movie_action = _read_watched_movie_action()
@@ -138,6 +155,7 @@ class MediaWatcher(threading.Thread):
         self.watched_tv_action = _read_watched_tv_action()
         self.tv_download_strategy = _read_tv_download_strategy()
         self.tv_prefetch_buffer = _read_tv_prefetch_buffer()
+        self.stalled_torrent_hours = _read_stalled_torrent_hours()
         self.delete_disliked_music = self._load_bool_automation("delete_disliked_music", True)
         self.sync_music_ratings = self._load_bool_automation("sync_music_ratings", True)
         self.music_discovery_schedule = self._load_str_automation("music_discovery_schedule", "weekly")
@@ -208,7 +226,7 @@ class MediaWatcher(threading.Thread):
         """Quickly checks if any PodMedia containers are currently running (Podman or Docker)."""
         try:
             import container_runtime
-            return bool(container_runtime.list_running_containers('media_center_'))
+            return bool(container_runtime.list_running_containers('media_center_', max_age=3.0))
         except Exception:
             return False
 
@@ -472,30 +490,40 @@ class MediaWatcher(threading.Thread):
                 except Exception:
                     pass
 
+            # Periodic Stalled Torrent Recovery (dead swarms with 0 seeds & incomplete availability)
+            if _cur_feats.get("enable_downloads", True) and self.stalled_torrent_hours > 0 and (now_ts - self.last_stalled_check >= 900):
+                self.last_stalled_check = now_ts
+                threading.Thread(
+                    target=recover_stalled_torrents,
+                    kwargs={"stalled_hours": self.stalled_torrent_hours},
+                    daemon=True,
+                ).start()
+
             # Dynamically update external disk paths (only when a container actually mounts the external disk)
-            try:
-                import podman_manager
-                ext_svcs_active = bool(podman_manager.get_containers_using_external_disk())
-                active_disk = disk_manager.get_active_disk() if ext_svcs_active else None
-                is_ext_connected = bool(active_disk and active_disk.get('connected'))
-                if is_ext_connected:
-                    self.target_folders['movies_ext'] = active_disk['movies_path']
-                    self.target_folders['series_ext'] = active_disk['series_path']
-                    if not last_ext_connected:
-                        print(f"🔌 [MediaWatcher] External disk connected ({active_disk.get('label')}, {active_disk.get('letter')}). Refreshing Plex & syncing Radarr/Sonarr...")
-                        try:
-                            import radarr_sonarr_sync
-                            radarr_sonarr_sync.sync_all()
-                        except Exception:
-                            pass
-                        self.trigger_plex_refresh('movies')
-                        self.trigger_plex_refresh('series')
-                else:
-                    self.target_folders.pop('movies_ext', None)
-                    self.target_folders.pop('series_ext', None)
-                last_ext_connected = is_ext_connected
-            except Exception:
-                pass
+            if loop_counter == 1 or loop_counter % 5 == 0:
+                try:
+                    import podman_manager
+                    ext_svcs_active = bool(podman_manager.get_containers_using_external_disk())
+                    active_disk = disk_manager.get_active_disk() if ext_svcs_active else None
+                    is_ext_connected = bool(active_disk and active_disk.get('connected'))
+                    if is_ext_connected:
+                        self.target_folders['movies_ext'] = active_disk['movies_path']
+                        self.target_folders['series_ext'] = active_disk['series_path']
+                        if not last_ext_connected:
+                            print(f"🔌 [MediaWatcher] External disk connected ({active_disk.get('label')}, {active_disk.get('letter')}). Refreshing Plex & syncing Radarr/Sonarr...")
+                            try:
+                                import radarr_sonarr_sync
+                                radarr_sonarr_sync.sync_all()
+                            except Exception:
+                                pass
+                            self.trigger_plex_refresh('movies')
+                            self.trigger_plex_refresh('series')
+                    else:
+                        self.target_folders.pop('movies_ext', None)
+                        self.target_folders.pop('series_ext', None)
+                    last_ext_connected = is_ext_connected
+                except Exception:
+                    pass
 
             for cat, path in list(self.target_folders.items()):
                 if not os.path.exists(path):
@@ -1033,6 +1061,161 @@ def trigger_import_list_sync_on_startup(target='both'):
 
     t = threading.Thread(target=_worker, daemon=True)
     t.start()
+
+
+_stalled_recovery_lock = threading.Lock()
+
+
+def recover_stalled_torrents(stalled_hours=None, min_low_progress_minutes=30, dry_run=False):
+    """Detects dead-swarm *arr torrents (0 seeds, 0 speed, availability < 1.0) idle beyond threshold,
+    then blocklists and triggers an automatic replacement search via Radarr/Sonarr Queue API."""
+    hours = _read_stalled_torrent_hours() if stalled_hours is None else int(stalled_hours)
+    if hours <= 0:
+        return {"status": "disabled", "checked": 0, "recovered": [], "skipped": 0}
+
+    if not _stalled_recovery_lock.acquire(blocking=False):
+        return {"status": "busy", "checked": 0, "recovered": [], "skipped": 0}
+
+    try:
+        import json
+        import radarr_sonarr_sync
+
+        try:
+            req = urllib.request.Request("http://127.0.0.1:8080/api/v2/torrents/info")
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                torrents = json.loads(resp.read().decode("utf-8") or "[]")
+            if not isinstance(torrents, list):
+                torrents = []
+        except Exception:
+            return {"status": "offline", "checked": 0, "recovered": [], "skipped": 0}
+
+        cat_map = {
+            "radarr": ("radarr", 7878, radarr_sonarr_sync.RADARR_DIR),
+            "movies": ("radarr", 7878, radarr_sonarr_sync.RADARR_DIR),
+            "sonarr": ("sonarr", 8989, radarr_sonarr_sync.SONARR_DIR),
+            "tv-sonarr": ("sonarr", 8989, radarr_sonarr_sync.SONARR_DIR),
+            "tv": ("sonarr", 8989, radarr_sonarr_sync.SONARR_DIR),
+        }
+        ignored_states = {
+            "pausedDL", "stoppedDL", "pausedUP", "stoppedUP",
+            "uploading", "stalledUP", "queuedUP", "forcedUP",
+            "checkingDL", "checkingUP", "checkingResumeData",
+            "moving", "allocating", "queuedDL",
+        }
+
+        now = time.time()
+        skipped = 0
+        by_service = {}
+
+        for t in torrents:
+            if not isinstance(t, dict):
+                continue
+            cat = str(t.get("category") or "").strip().lower()
+            state = str(t.get("state") or "").strip()
+            t_hash = str(t.get("hash") or "").strip()
+            if cat not in cat_map or state in ignored_states or not t_hash:
+                skipped += 1
+                continue
+
+            progress = float(t.get("progress") or 0.0)
+            dlspeed = int(t.get("dlspeed") or 0)
+            num_seeds = int(t.get("num_seeds") or 0)
+            raw_avail = t.get("availability")
+            availability = float(raw_avail) if raw_avail is not None else -1.0
+
+            # Never cancel healthy or complete swarms (availability >= 1.0 or actively downloading)
+            if not (0.0 <= progress < 1.0) or dlspeed > 0 or num_seeds > 0 or availability >= 0.999:
+                skipped += 1
+                continue
+
+            last_act = int(t.get("last_activity") or 0)
+            added_on = int(t.get("added_on") or 0)
+            ref_ts = last_act if last_act > 0 else added_on
+            if ref_ts <= 0:
+                skipped += 1
+                continue
+
+            idle_sec = max(0, now - ref_ts)
+            low_sec = min(hours * 3600, max(60, int(min_low_progress_minutes) * 60))
+            threshold_sec = low_sec if progress < 0.10 else (hours * 3600)
+            if idle_sec < threshold_sec or (added_on > 0 and (now - added_on) < threshold_sec):
+                skipped += 1
+                continue
+
+            svc, port, cfg_dir = cat_map[cat]
+            entry = {
+                "service": svc,
+                "name": str(t.get("name") or t_hash),
+                "hash": t_hash,
+                "progress_pct": round(progress * 100.0, 1),
+                "availability": round(max(0.0, availability), 3),
+                "idle_hours": round(idle_sec / 3600.0, 2),
+            }
+            by_service.setdefault(svc, (port, cfg_dir, []))[2].append(entry)
+
+        recovered = []
+        for svc, (port, cfg_dir, cands) in by_service.items():
+            key = radarr_sonarr_sync._get_api_key(os.path.join(cfg_dir, "config.xml"))
+            if not key:
+                skipped += len(cands)
+                continue
+            base_url = f"http://127.0.0.1:{port}"
+            try:
+                q_data = radarr_sonarr_sync._api_request(base_url, key, "/api/v3/queue?pageSize=200", timeout=15) or {}
+            except Exception:
+                skipped += len(cands)
+                continue
+
+            records = q_data.get("records") if isinstance(q_data, dict) else []
+            hash_to_qids = {}
+            for rec in (records or []):
+                if not isinstance(rec, dict):
+                    continue
+                did = str(rec.get("downloadId") or "").strip().lower()
+                rec_id = rec.get("id")
+                if did and rec_id is not None:
+                    q_list = hash_to_qids.setdefault(did, [])
+                    if rec_id not in q_list:
+                        q_list.append(rec_id)
+
+            for cand in cands:
+                q_ids = hash_to_qids.get(cand["hash"].lower()) or []
+                if not q_ids:
+                    skipped += 1
+                    continue
+                try:
+                    if not dry_run:
+                        if len(q_ids) == 1:
+                            radarr_sonarr_sync._api_request(
+                                base_url,
+                                key,
+                                f"/api/v3/queue/{q_ids[0]}?removeFromClient=true&blocklist=true&skipRedownload=false",
+                                method="DELETE",
+                                timeout=15,
+                            )
+                        else:
+                            radarr_sonarr_sync._api_request(
+                                base_url,
+                                key,
+                                "/api/v3/queue/bulk?removeFromClient=true&blocklist=true&skipRedownload=false",
+                                method="DELETE",
+                                payload={"ids": q_ids},
+                                timeout=15,
+                            )
+                    cand_out = dict(cand)
+                    cand_out["queue_ids"] = list(q_ids)
+                    recovered.append(cand_out)
+                    prefix = "[DRY-RUN] " if dry_run else ""
+                    print(
+                        f"🧹 [StalledRecovery] {prefix}Removed & blocklisted dead torrent via {svc.capitalize()}: "
+                        f"{cand['name']} ({cand['progress_pct']}% · avail {cand['availability']:.3f} · idle {cand['idle_hours']}h)"
+                    )
+                except Exception:
+                    skipped += 1
+
+        return {"status": "ok", "checked": len(torrents), "recovered": recovered, "skipped": skipped}
+    finally:
+        _stalled_recovery_lock.release()
 
 
 _watched_cleanup_lock = threading.Lock()
