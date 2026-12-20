@@ -38,12 +38,14 @@ class MediaWatcher(threading.Thread):
         self.fast_signatures = {}
         self.last_import_list_sync = 0
         self.last_music_cleanup = 0
+        self.last_bazarr_archive_check = 0
         self.import_list_sync_interval = self._load_sync_interval()
         self.watched_media_action = self._load_watched_action()
         self.delete_disliked_music = self._load_bool_automation("delete_disliked_music", True)
         self.sync_music_ratings = self._load_bool_automation("sync_music_ratings", True)
         self.music_discovery_schedule = self._load_str_automation("music_discovery_schedule", "weekly")
         self.music_discovery_size = self._load_int_automation("music_discovery_size", 20, 5, 50)
+        self.bazarr_archive_schedule = self._load_str_automation("bazarr_archive_schedule", "weekly")
         self.target_folders = {
             'movies': os.path.join(self.media_dir, 'movies'),
             'series': os.path.join(self.media_dir, 'series'),
@@ -316,6 +318,21 @@ class MediaWatcher(threading.Thread):
                         kwargs={"force": False},
                         daemon=True,
                     ).start()
+
+            # Periodic Bazarr archive subtitle scan (wakes external disk temporarily, scans archive, returns to 0 RPM)
+            if _cur_feats.get("enable_bazarr") and self.bazarr_archive_schedule != "off" and (now_ts - self.last_bazarr_archive_check >= 600):
+                self.last_bazarr_archive_check = now_ts
+                try:
+                    import bazarr_archive
+                    app_mod = sys.modules.get("__main__") or sys.modules.get("app")
+                    if not getattr(app_mod, "is_busy", False) and bazarr_archive.is_scan_due():
+                        threading.Thread(
+                            target=bazarr_archive.run_scheduled_archive_scan,
+                            kwargs={"force": False},
+                            daemon=True,
+                        ).start()
+                except Exception:
+                    pass
 
             # Dynamically update external disk paths (only when a container actually mounts the external disk)
             try:

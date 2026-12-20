@@ -655,6 +655,8 @@
         if (el('set-enable-jellyseerr')) el('set-enable-jellyseerr').checked = !!s.enable_jellyseerr;
         if (el('set-idle-exit')) el('set-idle-exit').checked = !!s.idle_exit;
         if (el('set-subtitle-languages')) el('set-subtitle-languages').value = s.subtitle_languages || 'tr,en';
+        if (el('set-bazarr-archive-schedule')) el('set-bazarr-archive-schedule').value = s.bazarr_archive_schedule || 'weekly';
+        fetchBazarrArchiveStatus();
         if (el('set-bazarr-os-user')) el('set-bazarr-os-user').value = s.bazarr_opensubtitles_user || '';
         if (el('set-bazarr-os-pass')) {
             el('set-bazarr-os-pass').value = '';
@@ -691,12 +693,39 @@
             enable_jellyseerr: (ms === 'jellyfin') && dlOn && !!el('set-enable-jellyseerr')?.checked,
             idle_exit: !!el('set-idle-exit')?.checked,
             subtitle_languages: (el('set-subtitle-languages')?.value || 'tr,en').trim(),
+            bazarr_archive_schedule: (el('set-bazarr-archive-schedule')?.value || 'weekly').trim(),
             bazarr_opensubtitles_user: (el('set-bazarr-os-user')?.value || '').trim(),
             bazarr_opensubtitles_pass: (el('set-bazarr-os-pass')?.value || '').trim(),
             bazarr_subdl_key: (el('set-bazarr-subdl-key')?.value || '').trim(),
             jellyfin_username: (el('set-jellyfin-user')?.value || '').trim(),
             jellyfin_password: (el('set-jellyfin-pass')?.value || '').trim(),
         };
+    }
+
+    async function fetchBazarrArchiveStatus() {
+        const metaEl = el('bazarr-archive-meta');
+        if (!metaEl) return;
+        const tr = isTr();
+        try {
+            const res = await fetch('/api/bazarr/archive-scan/status');
+            const d = await res.json();
+            if (!d || d.status !== 'ok') return;
+            if (d.running) {
+                metaEl.innerText = tr ? 'Arşiv taraması sürüyor...' : 'Archive scan running...';
+                metaEl.style.color = 'var(--accent)';
+            } else if (d.last_run_ts > 0) {
+                const dt = new Date(d.last_run_ts * 1000).toLocaleDateString(tr ? 'tr-TR' : 'en-US');
+                metaEl.innerText = tr ? `Son bakım: ${dt}` : `Last scan: ${dt}`;
+                metaEl.style.color = '';
+            } else {
+                metaEl.innerText = tr ? 'Henüz arşiv bakımı yapılmadı' : 'Not scanned yet';
+                metaEl.style.color = '';
+            }
+        } catch (e) {}
+    }
+
+    function runBazarrArchiveScanNow() {
+        if (typeof triggerAction === 'function') triggerAction('bazarr-archive-scan', '');
     }
 
     // ---- 5-Step Complete Onboarding Wizard (Preflight, Server, Storage, Modules/Creds, Finish) ----
@@ -919,6 +948,8 @@
         updatePodMediaApp,
         openUpdatesPanel,
         refreshUpdatesPanel,
+        fetchBazarrArchiveStatus,
+        runBazarrArchiveScanNow,
         updateServiceImage,
         updateAllAvailableImages,
         rollbackServiceImage,

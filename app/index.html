@@ -19,8 +19,8 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/web/base.css?v=1.2.4">
-    <link rel="stylesheet" href="/web/v1_extensions.css?v=1.2.4">
+    <link rel="stylesheet" href="/web/base.css?v=1.2.5">
+    <link rel="stylesheet" href="/web/v1_extensions.css?v=1.2.5">
 </head>
 <body>
 
@@ -594,6 +594,21 @@
                         <label for="set-bazarr-os-pass" data-i18n="lblBazarrOsPass">OpenSubtitles.com Şifre (Opsiyonel)</label>
                         <input type="password" id="set-bazarr-os-pass" autocomplete="off" placeholder="password">
                     </div>
+                    <div class="field">
+                        <label for="set-bazarr-archive-schedule" data-i18n="lblBazarrArchiveSched">Harici Arşiv Altyazı Bakımı</label>
+                        <select id="set-bazarr-archive-schedule">
+                            <option value="off" data-i18n="optArchOff">Kapalı (Disk uykuda hiç taranmaz)</option>
+                            <option value="daily" data-i18n="optArchDaily">Günlük (Disk uyandır → Tara → Uyut)</option>
+                            <option value="every_3_days" data-i18n="optArch3Days">3 Günde Bir</option>
+                            <option value="weekly" data-i18n="optArchWeekly">Haftalık (Varsayılan • Önerilen)</option>
+                        </select>
+                    </div>
+                    <div class="field" style="justify-content: flex-end;">
+                        <div class="ver-mgmt-bar">
+                            <button type="button" class="btn btn-sm" id="btn-bazarr-archive-scan" onclick="PodMediaV1.runBazarrArchiveScanNow()" data-i18n="runBazarrArchiveScanBtn">🔍 Arşiv Altyazılarını Şimdi Tara</button>
+                            <span class="eco-sub" id="bazarr-archive-meta"></span>
+                        </div>
+                    </div>
                     <div class="eco-sub" style="grid-column: 1 / -1;" data-i18n="bazarrFreeProvidersNote">Dahili ücretsiz/şifresiz altyazı kaynakları, ffsubsync ses senkronizasyonu ve Subzero temizliği Bazarr açılırken otomatik etkinleştirilir.</div>
                 </div>
                 </div>
@@ -790,11 +805,12 @@
         </div>
     </footer>
 
-    <!-- CONSOLE MODAL -->
-    <div class="modal-overlay" id="modal-overlay">
+    <!-- CONSOLE LOG DRAWER (Opt-in Expandable, Non-Blocking by Default) -->
+    <div class="modal-overlay" id="modal-overlay" onclick="if (event.target === this) minimizeActionModal();">
         <div class="modal">
             <div class="modal-header">
                 <div class="modal-title" id="modal-title">⚙️ İşlem Yürütülüyor...</div>
+                <button type="button" class="btn-close-modal" onclick="minimizeActionModal()">✕</button>
             </div>
             <div class="progress-bar-bg">
                 <div class="progress-bar-fill" id="progress-fill"></div>
@@ -803,16 +819,35 @@
         </div>
     </div>
 
-    <!-- FLOATING TRANSFER BAR -->
-    <div class="transfer-floating" id="transfer-floating" style="display: none;" onclick="openTransferModal()">
-        <div class="floating-content">
-            <div class="floating-spinner"></div>
-            <div>
-                <div class="floating-title">📦 <span data-i18n="floatingTransferring">Harici Diske Aktarılıyor</span> (<span id="float-percent">0%</span>)</div>
-                <div class="floating-meta"><span id="float-file">...</span> • <span id="float-speed">0 MB/s</span></div>
+    <!-- NON-BLOCKING FLOATING ACTION & TRANSFER STACK -->
+    <div class="floating-stack">
+        <div class="action-floating" id="action-floating" style="display: none;" onclick="openActionModal()">
+            <div class="action-float-top">
+                <div class="floating-content">
+                    <div class="floating-spinner" id="action-float-ico"></div>
+                    <span class="action-done-ico" id="action-float-done-ico" style="display: none;">✓</span>
+                    <div>
+                        <div class="floating-title" id="action-float-title">⚙️ ...</div>
+                        <div class="floating-meta" id="action-float-line">...</div>
+                    </div>
+                </div>
+                <button type="button" class="btn btn-sm" onclick="event.stopPropagation(); openActionModal();" data-i18n="logsBtn">Loglar ↗</button>
+            </div>
+            <div class="action-float-bar">
+                <div class="action-float-fill" id="action-float-fill"></div>
             </div>
         </div>
-        <button class="btn btn-sm" onclick="event.stopPropagation(); openTransferModal();" data-i18n="detailsBtn">Detaylar ↗</button>
+
+        <div class="transfer-floating" id="transfer-floating" style="display: none;" onclick="openTransferModal()">
+            <div class="floating-content">
+                <div class="floating-spinner"></div>
+                <div>
+                    <div class="floating-title">📦 <span data-i18n="floatingTransferring">Harici Diske Aktarılıyor</span> (<span id="float-percent">0%</span>)</div>
+                    <div class="floating-meta"><span id="float-file">...</span> • <span id="float-speed">0 MB/s</span></div>
+                </div>
+            </div>
+            <button type="button" class="btn btn-sm" onclick="event.stopPropagation(); openTransferModal();" data-i18n="detailsBtn">Detaylar ↗</button>
+        </div>
     </div>
 
     <!-- TRANSFER MODAL -->
@@ -937,6 +972,14 @@
                 lblBazarrSubdlKey: 'SubDL API Anahtarı (Opsiyonel)',
                 lblBazarrOsUser: 'OpenSubtitles.com Kullanıcı (Opsiyonel)',
                 lblBazarrOsPass: 'OpenSubtitles.com Şifre (Opsiyonel)',
+                lblBazarrArchiveSched: 'Harici Arşiv Altyazı Bakımı',
+                optArchOff: 'Kapalı (Disk uykuda hiç taranmaz)',
+                optArchDaily: 'Günlük (Disk uyandır → Tara → Uyut)',
+                optArch3Days: '3 Günde Bir',
+                optArchWeekly: 'Haftalık (Varsayılan • Önerilen)',
+                runBazarrArchiveScanBtn: '🔍 Arşiv Altyazılarını Şimdi Tara',
+                logsBtn: 'Loglar ↗',
+                actionDone: 'Tamamlandı',
                 bazarrFreeProvidersNote: 'Dahili ücretsiz/şifresiz altyazı kaynakları, ffsubsync ses senkronizasyonu ve Subzero temizliği Bazarr açılırken otomatik etkinleştirilir.',
                 lblJellyfinUser: 'Jellyfin Yönetici Kullanıcı Adı',
                 lblJellyfinPass: 'Jellyfin Yönetici Şifresi (İlk Kurulum)',
@@ -1159,6 +1202,14 @@
                 lblBazarrSubdlKey: 'SubDL API Key (Optional)',
                 lblBazarrOsUser: 'OpenSubtitles.com Username (Optional)',
                 lblBazarrOsPass: 'OpenSubtitles.com Password (Optional)',
+                lblBazarrArchiveSched: 'External Archive Subtitle Maintenance',
+                optArchOff: 'Off (Skip sleeping archive)',
+                optArchDaily: 'Daily (Wake → Scan → Sleep)',
+                optArch3Days: 'Every 3 Days',
+                optArchWeekly: 'Weekly (Default • Recommended)',
+                runBazarrArchiveScanBtn: '🔍 Scan Archive Subtitles Now',
+                logsBtn: 'Logs ↗',
+                actionDone: 'Completed',
                 bazarrFreeProvidersNote: 'Built-in free zero-login subtitle providers, ffsubsync audio alignment, and Subzero cleanup are enabled automatically on Bazarr startup.',
                 lblJellyfinUser: 'Jellyfin Admin Username',
                 lblJellyfinPass: 'Jellyfin Admin Password (First Setup)',
@@ -1740,18 +1791,78 @@
         /* =========================================================
            PODMAN ACTIONS, STORAGE, DISK POWER & TRAKT SYNC
            ========================================================= */
+        let actionHideTimer = null;
+
+        function openActionModal() {
+            const modal = document.getElementById('modal-overlay');
+            if (modal) modal.style.display = 'flex';
+        }
+
+        function minimizeActionModal() {
+            const modal = document.getElementById('modal-overlay');
+            if (modal) modal.style.display = 'none';
+        }
+
+        function getActionLabel(action, target) {
+            const tr = currentLang === 'tr';
+            const modeMap = {
+                video: tr ? 'Film & Dizi' : 'Video & Cinema',
+                downloads: tr ? 'İndirme Otomasyonu' : 'Downloads',
+                music: tr ? 'Müzik Arşivi' : 'Music Archive',
+            };
+            if (action === 'toggle-group' || action === 'start-group' || action === 'stop-group') {
+                return modeMap[target] || (target || '').toUpperCase();
+            }
+            if (action === 'toggle-app') return (target || '').toUpperCase();
+            if (action === 'start-all') return tr ? 'Tüm Modlar Başlatılıyor' : 'Starting All Modes';
+            if (action === 'stop-all') return tr ? 'Tüm Modlar Durduruluyor' : 'Stopping All Modes';
+            if (action === 'update-app') return tr ? 'PodMedia Güncelleniyor' : 'Updating PodMedia';
+            if (action === 'update-image' || action === 'update-all-images') return tr ? 'Konteyner Güncelleniyor' : 'Updating Container';
+            if (action === 'rollback-image') return tr ? 'Sürüm Geri Alınıyor' : 'Rolling Back Version';
+            if (action === 'bazarr-archive-scan') return tr ? 'Arşiv Altyazı Bakımı' : 'Archive Subtitle Scan';
+            return t('processing');
+        }
+
         function triggerAction(action, target) {
             if (isSystemBusy) return;
-            const modal = document.getElementById('modal-overlay');
+            isSystemBusy = true;
+            if (actionHideTimer) { clearTimeout(actionHideTimer); actionHideTimer = null; }
+
             const terminal = document.getElementById('terminal-out');
             const progressFill = document.getElementById('progress-fill');
             const title = document.getElementById('modal-title');
+            const floatBox = document.getElementById('action-floating');
+            const floatIco = document.getElementById('action-float-ico');
+            const floatDoneIco = document.getElementById('action-float-done-ico');
+            const floatTitle = document.getElementById('action-float-title');
+            const floatLine = document.getElementById('action-float-line');
+            const floatFill = document.getElementById('action-float-fill');
 
-            title.innerText = `⚙️ ${t('processing')}`;
+            const actLabel = getActionLabel(action, target);
+            const targetCard = (action === 'toggle-group' || action === 'start-group' || action === 'stop-group')
+                ? document.getElementById(`mode-card-${target}`)
+                : null;
+            document.querySelectorAll('.hub-card.is-pending').forEach(c => c.classList.remove('is-pending'));
+            if (targetCard) targetCard.classList.add('is-pending');
+            document.querySelectorAll('.hub-card input[type="checkbox"], .service-row input[type="checkbox"]').forEach(i => i.disabled = true);
+
+            title.innerText = `⚙️ ${actLabel}`;
             terminal.innerText = 'Connecting...\n';
             progressFill.style.width = '15%';
             progressFill.style.backgroundColor = 'var(--accent)';
-            modal.style.display = 'flex';
+
+            if (floatBox) {
+                floatBox.classList.remove('done');
+                floatBox.style.display = 'flex';
+            }
+            if (floatIco) floatIco.style.display = 'block';
+            if (floatDoneIco) floatDoneIco.style.display = 'none';
+            if (floatTitle) floatTitle.innerText = actLabel;
+            if (floatLine) floatLine.innerText = t('processing');
+            if (floatFill) {
+                floatFill.style.width = '15%';
+                floatFill.style.backgroundColor = 'var(--accent)';
+            }
 
             if (eventSource) eventSource.close();
             eventSource = new EventSource(`/api/stream?action=${action}&target=${target}`);
@@ -1774,10 +1885,39 @@
                 }, 800);
             }
 
+            const finishFloatingAction = (isSuccess) => {
+                isSystemBusy = false;
+                document.querySelectorAll('.hub-card.is-pending').forEach(c => c.classList.remove('is-pending'));
+                document.querySelectorAll('.hub-card input[type="checkbox"], .service-row input[type="checkbox"]').forEach(i => i.disabled = false);
+                if (floatIco) floatIco.style.display = 'none';
+                if (floatDoneIco) floatDoneIco.style.display = 'inline-flex';
+                if (floatBox) floatBox.classList.add('done');
+                if (floatFill) {
+                    floatFill.style.width = '100%';
+                    floatFill.style.backgroundColor = isSuccess ? 'var(--green)' : 'var(--amber)';
+                }
+                if (floatLine) floatLine.innerText = t('actionDone');
+
+                fetchStatus();
+                fetchHubSummary(true);
+                if (window.PodMediaV1) {
+                    if (typeof window.PodMediaV1.fetchImageStatus === 'function') window.PodMediaV1.fetchImageStatus();
+                    if (typeof window.PodMediaV1.fetchBazarrArchiveStatus === 'function') window.PodMediaV1.fetchBazarrArchiveStatus();
+                }
+                actionHideTimer = setTimeout(() => {
+                    const modal = document.getElementById('modal-overlay');
+                    if (modal && modal.style.display !== 'flex' && floatBox) {
+                        floatBox.style.display = 'none';
+                    }
+                }, 2400);
+            };
+
             eventSource.onmessage = function(event) {
                 if (event.data === 'PODMEDIA_SELF_RESTART') {
                     awaitingRestart = true;
                     progressFill.style.width = '95%';
+                    if (floatFill) floatFill.style.width = '95%';
+                    if (floatLine) floatLine.innerText = t('restartingApp');
                     terminal.innerText += `↻ ${t('restartingApp')}\n`;
                     terminal.scrollTop = terminal.scrollHeight;
                     return;
@@ -1792,18 +1932,15 @@
                         pollUntilRestarted();
                         return;
                     }
-                    setTimeout(() => {
-                        modal.style.display = 'none';
-                        fetchStatus();
-                        fetchHubSummary(true);
-                        if (window.PodMediaV1 && typeof window.PodMediaV1.fetchImageStatus === 'function') {
-                            window.PodMediaV1.fetchImageStatus();
-                        }
-                    }, 900);
+                    finishFloatingAction(true);
                     return;
                 }
                 stepCount++;
-                progressFill.style.width = `${Math.min(15 + (stepCount * 12), 90)}%`;
+                const pct = `${Math.min(15 + (stepCount * 12), 90)}%`;
+                progressFill.style.width = pct;
+                if (floatFill) floatFill.style.width = pct;
+                const cleanLine = String(event.data || '').trim();
+                if (cleanLine && floatLine) floatLine.innerText = cleanLine;
                 terminal.innerText += event.data + '\n';
                 terminal.scrollTop = terminal.scrollHeight;
             };
@@ -1814,7 +1951,7 @@
                     pollUntilRestarted();
                     return;
                 }
-                setTimeout(() => { modal.style.display = 'none'; fetchStatus(); fetchHubSummary(true); }, 1200);
+                finishFloatingAction(false);
             };
         }
 
@@ -2562,6 +2699,6 @@
         </div>
     </div>
 
-    <script src="/web/v1_extensions.js?v=1.2.4"></script>
+    <script src="/web/v1_extensions.js?v=1.2.5"></script>
 </body>
 </html>

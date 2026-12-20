@@ -408,6 +408,7 @@ def get_settings():
         "has_podman": rt_info["has_podman"],
         "has_docker": rt_info["has_docker"],
         "tailscale_enabled": feats["tailscale_enabled"],
+        "bazarr_archive_schedule": cfg.get("automation", "bazarr_archive_schedule", fallback="weekly"),
         "bazarr_opensubtitles_user": cfg.get("bazarr", "opensubtitles_user", fallback="").strip(),
         "bazarr_opensubtitles_pass_set": bool(cfg.get("bazarr", "opensubtitles_pass", fallback="").strip()),
         "bazarr_subdl_key_set": bool(cfg.get("bazarr", "subdl_api_key", fallback="").strip()),
@@ -468,6 +469,9 @@ def save_settings(payload):
     if disc_sched not in ("off", "daily", "weekly", "biweekly", "monthly"):
         disc_sched = "weekly"
     disc_size = max(5, min(50, int(payload.get("music_discovery_size", 20) or 20)))
+    baz_arch_sched = str(payload.get("bazarr_archive_schedule", "weekly")).strip().lower()
+    if baz_arch_sched not in ("off", "daily", "every_3_days", "weekly"):
+        baz_arch_sched = "weekly"
 
     cfg.set("server", "port", str(port))
     if not cfg.has_option("paths", "media_dir"):
@@ -484,6 +488,7 @@ def save_settings(payload):
     cfg.set("automation", "sync_music_ratings", "true" if sync_music_ratings else "false")
     cfg.set("automation", "music_discovery_schedule", disc_sched)
     cfg.set("automation", "music_discovery_size", str(disc_size))
+    cfg.set("automation", "bazarr_archive_schedule", baz_arch_sched)
 
     # Preserve existing tokens unless a new non-empty token is entered
     new_aurral_key = str(payload.get("aurral_user_api_key", "") or "").strip()
@@ -560,6 +565,7 @@ def save_settings(payload):
             media_watcher.watcher_instance.sync_music_ratings = sync_music_ratings
             media_watcher.watcher_instance.music_discovery_schedule = disc_sched
             media_watcher.watcher_instance.music_discovery_size = disc_size
+            media_watcher.watcher_instance.bazarr_archive_schedule = baz_arch_sched
         if new_aurral_key or new_lb_token or sync_music_ratings:
             import threading
             threading.Thread(
@@ -669,6 +675,7 @@ def reset_to_defaults():
         "sync_music_ratings": True,
         "music_discovery_schedule": "weekly",
         "music_discovery_size": 20,
+        "bazarr_archive_schedule": "weekly",
         "slskd_listen_port": 50300,
         "slskd_share_music": True,
         "dl_limit_mbps": 0,

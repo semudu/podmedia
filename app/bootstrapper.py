@@ -1478,6 +1478,24 @@ def _bootstrap_bazarr(wait_seconds=35, force_sync=False):
         if _sync_bazarr_media_server(settings, bazarr_key, hdrs, form_pairs, changes, force_sync=force_sync):
             need_update = True
 
+        try:
+            import bazarr_archive
+            if not bazarr_archive.is_bazarr_mounted_to_external_disk():
+                rad_excl = [str(t).strip() for t in (rad_cfg.get("excluded_tags") or []) if str(t).strip()]
+                son_excl = [str(t).strip() for t in (son_cfg.get("excluded_tags") or []) if str(t).strip()]
+                rad_next = bazarr_archive._compute_excluded_tags(rad_excl, exclude=True)
+                son_next = bazarr_archive._compute_excluded_tags(son_excl, exclude=True)
+                if rad_next != rad_excl or son_next != son_excl:
+                    for tag_val in (rad_next or [""]):
+                        form_pairs.append(("settings-radarr-excluded_tags", tag_val))
+                    for tag_val in (son_next or [""]):
+                        form_pairs.append(("settings-sonarr-excluded_tags", tag_val))
+                    need_update = True
+                    changes.append("bazarr:archive_stub_exclude")
+                threading.Thread(target=bazarr_archive.sync_archive_tags_in_arr, daemon=True).start()
+        except Exception:
+            pass
+
         if need_update:
             encoded = urllib.parse.urlencode(form_pairs).encode("utf-8")
             post_req = urllib.request.Request(

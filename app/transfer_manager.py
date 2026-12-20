@@ -303,6 +303,13 @@ class TransferManager:
             except Exception as se:
                 print("Warning syncing Radarr/Sonarr after transfer:", se)
 
+            # Tag newly archived external-disk movies/series so Bazarr stays quiet in stub mode
+            try:
+                import bazarr_archive
+                bazarr_archive.sync_archive_tags_in_arr()
+            except Exception as be:
+                print("Warning syncing Bazarr archive tags after transfer:", be)
+
             with self.lock:
                 if self.state["phase"] != "completed":
                     self.state["active"] = False

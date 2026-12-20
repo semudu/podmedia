@@ -30,6 +30,7 @@ disk_wake_policy = media_only
 # When false, heavy containers & external disks stop/sleep while lightweight tray/API stays ready for remote/smart-home wake.
 idle_exit = false
 subtitle_languages = tr,en
+bazarr_archive_schedule = weekly
 music_start_slskd = true
 delete_disliked_music = true
 sync_music_ratings = true

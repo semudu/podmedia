@@ -164,6 +164,10 @@ def get_action_generator(action, target):
         import app_updater
         return app_updater.apply_app_update_gen()
 
+    elif action == 'bazarr-archive-scan':
+        import bazarr_archive
+        return bazarr_archive.run_archive_subtitle_scan_gen(force=True)
+
     else:
         def empty_gen():
             yield "Invalid action.\n"
@@ -326,6 +330,7 @@ class AppHandler(BaseHTTPRequestHandler):
                     "/api/images/status": {"get": {"summary": "Per-service pinned release baseline vs active/overridden container image versions"}},
                     "/api/images/update": {"post": {"summary": "Safely update a single service image (pulls first, preserves disk/VPN state)"}},
                     "/api/images/rollback": {"post": {"summary": "Roll a service back to PodMedia's pinned release baseline"}},
+                    "/api/bazarr/archive-scan/status": {"get": {"summary": "Inspect periodic Bazarr external archive subtitle scan schedule & state"}},
                     "/api/app/update/status": {"get": {"summary": "Check upstream GitHub repository for PodMedia app version updates"}},
                     "/api/app/update/apply": {"post": {"summary": "Apply PodMedia application update and self-restart cleanly without stopping containers"}},
                     "/api/onboarding/preflight": {"get": {"summary": "Non-secret OS/runtime/disk/network diagnostics and attached drive list"}},
@@ -674,6 +679,13 @@ class AppHandler(BaseHTTPRequestHandler):
                 check_remote = query.get('check_remote', ['0'])[0] == '1'
                 summary = image_manager.get_catalog_summary(force=force, check_remote=check_remote)
                 self.send_json({"status": "ok", **summary})
+            except Exception as e:
+                self.send_json({"status": "error", "message": str(e)}, 500)
+
+        elif path == '/api/bazarr/archive-scan/status':
+            try:
+                import bazarr_archive
+                self.send_json({"status": "ok", **bazarr_archive.get_archive_status()})
             except Exception as e:
                 self.send_json({"status": "error", "message": str(e)}, 500)
 
