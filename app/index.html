@@ -19,7 +19,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/web/base.css?v=1.2.5">
+    <link rel="stylesheet" href="/web/base.css?v=1.2.6">
     <link rel="stylesheet" href="/web/v1_extensions.css?v=1.2.5">
 </head>
 <body>
@@ -831,7 +831,10 @@
                         <div class="floating-meta" id="action-float-line">...</div>
                     </div>
                 </div>
-                <button type="button" class="btn btn-sm" onclick="event.stopPropagation(); openActionModal();" data-i18n="logsBtn">Loglar ↗</button>
+                <div class="action-float-actions">
+                    <button type="button" class="btn btn-sm" onclick="event.stopPropagation(); openActionModal();" data-i18n="logsBtn">Loglar ↗</button>
+                    <button type="button" class="btn btn-sm action-float-close" id="action-float-close" onclick="hideActionFloating(event)" aria-label="Close" title="Close">✕</button>
+                </div>
             </div>
             <div class="action-float-bar">
                 <div class="action-float-fill" id="action-float-fill"></div>
@@ -1517,6 +1520,16 @@
 
         function updateUI(data) {
             isSystemBusy = !!data.is_busy;
+            if (!isSystemBusy) {
+                if (activeActionStream && eventSource && eventSource.readyState === 2 && typeof finishActiveAction === 'function') {
+                    finishActiveAction(true);
+                } else if (!activeActionStream) {
+                    const fb = document.getElementById('action-floating');
+                    if (fb && fb.style.display !== 'none' && !actionHideTimer) {
+                        hideActionFloating();
+                    }
+                }
+            }
             if (data.app_version) {
                 const vStr = `v${data.app_version}`;
                 const hv = document.getElementById('app-header-ver');
@@ -1792,6 +1805,18 @@
            PODMAN ACTIONS, STORAGE, DISK POWER & TRAKT SYNC
            ========================================================= */
         let actionHideTimer = null;
+        let activeActionStream = false;
+        let finishActiveAction = null;
+
+        function hideActionFloating(ev) {
+            if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+            if (actionHideTimer) { clearTimeout(actionHideTimer); actionHideTimer = null; }
+            const floatBox = document.getElementById('action-floating');
+            if (floatBox) {
+                floatBox.style.display = 'none';
+                floatBox.classList.remove('done');
+            }
+        }
 
         function openActionModal() {
             const modal = document.getElementById('modal-overlay');
@@ -1801,6 +1826,12 @@
         function minimizeActionModal() {
             const modal = document.getElementById('modal-overlay');
             if (modal) modal.style.display = 'none';
+            if (!activeActionStream && !isSystemBusy) {
+                const floatBox = document.getElementById('action-floating');
+                if (floatBox && floatBox.classList.contains('done')) {
+                    hideActionFloating();
+                }
+            }
         }
 
         function getActionLabel(action, target) {
@@ -1826,6 +1857,8 @@
         function triggerAction(action, target) {
             if (isSystemBusy) return;
             isSystemBusy = true;
+            activeActionStream = true;
+            let finishedOnce = false;
             if (actionHideTimer) { clearTimeout(actionHideTimer); actionHideTimer = null; }
 
             const terminal = document.getElementById('terminal-out');
@@ -1886,6 +1919,10 @@
             }
 
             const finishFloatingAction = (isSuccess) => {
+                if (finishedOnce) return;
+                finishedOnce = true;
+                activeActionStream = false;
+                finishActiveAction = null;
                 isSystemBusy = false;
                 document.querySelectorAll('.hub-card.is-pending').forEach(c => c.classList.remove('is-pending'));
                 document.querySelectorAll('.hub-card input[type="checkbox"], .service-row input[type="checkbox"]').forEach(i => i.disabled = false);
@@ -1904,16 +1941,16 @@
                     if (typeof window.PodMediaV1.fetchImageStatus === 'function') window.PodMediaV1.fetchImageStatus();
                     if (typeof window.PodMediaV1.fetchBazarrArchiveStatus === 'function') window.PodMediaV1.fetchBazarrArchiveStatus();
                 }
+                if (actionHideTimer) { clearTimeout(actionHideTimer); actionHideTimer = null; }
                 actionHideTimer = setTimeout(() => {
-                    const modal = document.getElementById('modal-overlay');
-                    if (modal && modal.style.display !== 'flex' && floatBox) {
-                        floatBox.style.display = 'none';
-                    }
-                }, 2400);
+                    hideActionFloating();
+                }, 2200);
             };
+            finishActiveAction = finishFloatingAction;
 
             eventSource.onmessage = function(event) {
-                if (event.data === 'PODMEDIA_SELF_RESTART') {
+                const trimmed = String(event.data || '').trim();
+                if (trimmed === 'PODMEDIA_SELF_RESTART') {
                     awaitingRestart = true;
                     progressFill.style.width = '95%';
                     if (floatFill) floatFill.style.width = '95%';
@@ -1922,7 +1959,7 @@
                     terminal.scrollTop = terminal.scrollHeight;
                     return;
                 }
-                if (event.data === '[DONE]') {
+                if (trimmed === '[DONE]') {
                     eventSource.close();
                     progressFill.style.width = '100%';
                     progressFill.style.backgroundColor = 'var(--green)';
@@ -1939,8 +1976,7 @@
                 const pct = `${Math.min(15 + (stepCount * 12), 90)}%`;
                 progressFill.style.width = pct;
                 if (floatFill) floatFill.style.width = pct;
-                const cleanLine = String(event.data || '').trim();
-                if (cleanLine && floatLine) floatLine.innerText = cleanLine;
+                if (trimmed && floatLine) floatLine.innerText = trimmed;
                 terminal.innerText += event.data + '\n';
                 terminal.scrollTop = terminal.scrollHeight;
             };

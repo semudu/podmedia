@@ -993,6 +993,9 @@ input:disabled + .slider { opacity: 0.4; cursor: not-allowed; }
     gap: 10px;
     min-width: 0;
 }
+.action-float-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.action-float-close { padding: 4px 8px; line-height: 1; color: var(--text-muted); }
+.action-float-close:hover { color: var(--text-main); }
 .action-done-ico {
     width: 18px;
     height: 18px;
