@@ -323,8 +323,10 @@ def _bootstrap_jellyseerr(wait_seconds=25):
         rkey = radarr_sonarr_sync._get_api_key(os.path.join(radarr_sonarr_sync.RADARR_DIR, "config.xml"))
         if rkey:
             try:
+                import arr_profiles
                 rprofs = _arr_api(7878, rkey, "/api/v3/qualityprofile") or []
-                prof = rprofs[0] if rprofs else {"id": 1, "name": "Any"}
+                pref_rid = arr_profiles.get_preferred_profile_id("radarr", 7878, rkey, api_fn=_arr_api)
+                prof = next((p for p in rprofs if p.get("id") == pref_rid), None) or (rprofs[0] if rprofs else {"id": 1, "name": "Any"})
                 _http_json(
                     f"{base}/api/v1/settings/radarr",
                     method="POST",
@@ -355,8 +357,10 @@ def _bootstrap_jellyseerr(wait_seconds=25):
         skey = radarr_sonarr_sync._get_api_key(os.path.join(radarr_sonarr_sync.SONARR_DIR, "config.xml"))
         if skey:
             try:
+                import arr_profiles
                 sprofs = _arr_api(8989, skey, "/api/v3/qualityprofile") or []
-                prof = sprofs[0] if sprofs else {"id": 1, "name": "Any"}
+                pref_sid = arr_profiles.get_preferred_profile_id("sonarr", 8989, skey, api_fn=_arr_api)
+                prof = next((p for p in sprofs if p.get("id") == pref_sid), None) or (sprofs[0] if sprofs else {"id": 1, "name": "Any"})
                 _http_json(
                     f"{base}/api/v1/settings/sonarr",
                     method="POST",
@@ -613,62 +617,11 @@ def _bootstrap_arr_instance(kind, port, xml_path, default_roots, qbit_category, 
     except Exception:
         pass
 
-    # 5. Ensure safe malware rejection Custom Format
+    # 5. Ensure safe PodMedia Custom Formats, Quality Profiles, Quality Definitions & Import List defaults
     try:
-        cfs = _arr_api(port, key, "/api/v3/customformat") or []
-        if not any("malware" in str(c.get("name", "")).lower() for c in cfs):
-            cf_payload = {
-                "name": "No Executables & Malware",
-                "includeCustomFormatWhenRenaming": False,
-                "specifications": [{
-                    "name": "Malicious Release Keywords",
-                    "implementation": "ReleaseTitleSpecification",
-                    "negate": False,
-                    "required": True,
-                    "fields": [{
-                        "name": "value",
-                        "value": r"\b(exe|setup|installer|install|codec|password|pass|rarpass|protected|keygen|crack|patch|vbs|scr|cmd|bat)\b",
-                    }],
-                }],
-            }
-            cf_created = _arr_api(port, key, "/api/v3/customformat", method="POST", payload=cf_payload)
-            if cf_created and cf_created.get("id"):
-                cf_id = cf_created["id"]
-                qps = _arr_api(port, key, "/api/v3/qualityprofile") or []
-                for qp in qps:
-                    items = qp.get("formatItems") or []
-                    if not any(i.get("format") == cf_id for i in items):
-                        items.append({"format": cf_id, "name": cf_created["name"], "score": -10000})
-                        qp["formatItems"] = items
-                        _arr_api(port, key, f"/api/v3/qualityprofile/{qp['id']}", method="PUT", payload=qp)
-                changes.append("customformat:NoMalware")
-        # Sonarr: Also block foreign non-original dubs (e.g. RUS/GER/FRE dubs) so original/EN/TR releases win automatically
-        if kind == "sonarr" and not any("foreign dub" in str(c.get("name", "")).lower() for c in cfs):
-            dub_payload = {
-                "name": "No Foreign Dubs (Keep Original / EN / TR)",
-                "includeCustomFormatWhenRenaming": False,
-                "specifications": [{
-                    "name": "Foreign Dub Release Keywords",
-                    "implementation": "ReleaseTitleSpecification",
-                    "negate": False,
-                    "required": True,
-                    "fields": [{
-                        "name": "value",
-                        "value": r"(?i)\b(RUS|RUSSIAN|LOSTFILM|NEWSTUDIO|BAIBAKO|KUBIK|ALEXFILM|HDREZKA|GERMAN|FRENCH|SPANISH|ITALIAN|DUBBED)\b",
-                    }],
-                }],
-            }
-            dub_created = _arr_api(port, key, "/api/v3/customformat", method="POST", payload=dub_payload)
-            if dub_created and dub_created.get("id"):
-                dub_id = dub_created["id"]
-                qps = _arr_api(port, key, "/api/v3/qualityprofile") or []
-                for qp in qps:
-                    items = qp.get("formatItems") or []
-                    if not any(i.get("format") == dub_id for i in items):
-                        items.append({"format": dub_id, "name": dub_created["name"], "score": -10000})
-                        qp["formatItems"] = items
-                        _arr_api(port, key, f"/api/v3/qualityprofile/{qp['id']}", method="PUT", payload=qp)
-                changes.append("customformat:NoForeignDubs")
+        import arr_profiles
+        prof_res = arr_profiles.sync_arr_profiles(kind, port, key, api_fn=_arr_api)
+        changes.extend((prof_res or {}).get("changes") or [])
     except Exception:
         pass
 

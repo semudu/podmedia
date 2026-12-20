@@ -672,6 +672,12 @@
         if (el('set-enable-jellyseerr')) el('set-enable-jellyseerr').checked = !!s.enable_jellyseerr;
         if (el('set-idle-exit')) el('set-idle-exit').checked = !!s.idle_exit;
         if (el('set-subtitle-languages')) el('set-subtitle-languages').value = s.subtitle_languages || 'tr,en';
+        if (el('set-movie-quality-preset')) el('set-movie-quality-preset').value = s.movie_quality_preset || 'balanced_1080p';
+        if (el('set-tv-quality-preset')) el('set-tv-quality-preset').value = s.tv_quality_preset || 'balanced_1080p';
+        if (el('apply-quality-existing-msg')) {
+            el('apply-quality-existing-msg').innerText = '';
+            el('apply-quality-existing-msg').style.color = '';
+        }
         if (el('set-bazarr-archive-schedule')) el('set-bazarr-archive-schedule').value = s.bazarr_archive_schedule || 'weekly';
         fetchBazarrArchiveStatus();
         if (el('set-bazarr-os-user')) el('set-bazarr-os-user').value = s.bazarr_opensubtitles_user || '';
@@ -710,6 +716,8 @@
             enable_jellyseerr: (ms === 'jellyfin') && dlOn && !!el('set-enable-jellyseerr')?.checked,
             idle_exit: !!el('set-idle-exit')?.checked,
             subtitle_languages: (el('set-subtitle-languages')?.value || 'tr,en').trim(),
+            movie_quality_preset: (el('set-movie-quality-preset')?.value || 'balanced_1080p').trim(),
+            tv_quality_preset: (el('set-tv-quality-preset')?.value || 'balanced_1080p').trim(),
             bazarr_archive_schedule: (el('set-bazarr-archive-schedule')?.value || 'weekly').trim(),
             bazarr_opensubtitles_user: (el('set-bazarr-os-user')?.value || '').trim(),
             bazarr_opensubtitles_pass: (el('set-bazarr-os-pass')?.value || '').trim(),
@@ -833,6 +841,67 @@
 
     async function fetchBazarrArchiveStatus() {
         return fetchMaintenanceStatus();
+    }
+
+    async function applyQualityProfilesToExisting() {
+        const btn = el('btn-apply-quality-existing');
+        const msgEl = el('apply-quality-existing-msg');
+        const tr = isTr();
+        const moviePreset = (el('set-movie-quality-preset')?.value || 'balanced_1080p').trim();
+        const tvPreset = (el('set-tv-quality-preset')?.value || 'balanced_1080p').trim();
+        if (btn) {
+            btn.disabled = true;
+            btn.innerText = tr ? 'Uygulanıyor...' : 'Applying...';
+        }
+        if (msgEl) {
+            msgEl.style.color = '';
+            msgEl.innerText = tr ? 'Radarr ve Sonarr profilleri güncelleniyor...' : 'Updating Radarr and Sonarr profiles...';
+        }
+        try {
+            const res = await fetch('/api/arr/profiles/apply', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    movie_quality_preset: moviePreset,
+                    tv_quality_preset: tvPreset,
+                }),
+            });
+            const d = await res.json();
+            if (d.status !== 'ok') {
+                if (msgEl) {
+                    msgEl.style.color = 'var(--red)';
+                    msgEl.innerText = d.message || (tr ? 'Hata oluştu' : 'Apply failed');
+                }
+                return;
+            }
+            if (!d.radarr_online && !d.sonarr_online) {
+                if (msgEl) {
+                    msgEl.style.color = 'var(--amber)';
+                    msgEl.innerText = tr
+                        ? 'Tercihler kaydedildi; uygulama için İndirme Otomasyonu açık olmalıdır.'
+                        : 'Presets saved; enable Download Automation to update library items.';
+                }
+                return;
+            }
+            const mCnt = Number(d.movies_updated || 0);
+            const sCnt = Number(d.series_updated || 0);
+            if (msgEl) {
+                msgEl.style.color = 'var(--green)';
+                msgEl.innerText = (mCnt > 0 || sCnt > 0)
+                    ? (tr ? `✓ ${mCnt} film, ${sCnt} dizi güncellendi.` : `✓ Updated ${mCnt} movie(s), ${sCnt} series.`)
+                    : (tr ? '✓ Tüm mevcut film ve diziler zaten seçili profilde.' : '✓ All existing movies and series already use the selected profile.');
+            }
+        } catch (e) {
+            if (msgEl) {
+                msgEl.style.color = 'var(--red)';
+                msgEl.innerText = tr ? 'Sunucuya ulaşılamadı.' : 'Request failed.';
+            }
+        } finally {
+            if (btn) {
+                btn.disabled = false;
+                btn.innerText = isTr() ? 'Mevcut Kütüphaneye Uygula' : 'Apply to Existing Library';
+            }
+        }
     }
 
     function runMaintenanceAction(action) {
@@ -1065,6 +1134,7 @@
         refreshUpdatesPanel,
         fetchMaintenanceStatus,
         renderMaintenanceStatus,
+        applyQualityProfilesToExisting,
         runMaintenanceAction,
         fetchBazarrArchiveStatus,
         runBazarrArchiveScanNow,

@@ -2286,7 +2286,10 @@ class TestPodMediaV1Core(unittest.TestCase):
                     'id="set-watched-tv-action"',
                     'id="set-tv-download-strategy"',
                     'id="set-tv-prefetch-buffer"',
-                    'v1_extensions.js?v=1.2.8',
+                    'id="set-movie-quality-preset"',
+                    'id="set-tv-quality-preset"',
+                    'id="btn-apply-quality-existing"',
+                    'v1_extensions.js?v=1.3.0',
                 ):
                     self.assertIn(marker, html)
             finally:
@@ -2567,6 +2570,382 @@ class TestPodMediaV1Core(unittest.TestCase):
                 radarr_sonarr_sync.STATE_FILE = orig_sync_state
                 settings_manager.CONFIG_PROPERTIES_PATH = orig_cfg
                 media_watcher.MAINTENANCE_STATE_FILE = orig_maint
+
+    def test_arr_quality_profiles_presets_safe_custom_formats_and_settings(self):
+        import re
+        import arr_profiles
+        import settings_manager
+
+        # 1. Verify regexes never block legitimate titles & handle Multi/Original cleanly
+        cfs = {c["key"]: c for c in arr_profiles._desired_custom_formats("sonarr")}
+
+        def _matches_cf(cf, title):
+            for spec in cf["specifications"]:
+                pat = next(f["value"] for f in spec["fields"] if f["name"] == "value")
+                hit = bool(re.search(pat, title))
+                if spec.get("negate"):
+                    hit = not hit
+                if spec.get("required") and not hit:
+                    return False
+            return True
+
+        self.assertFalse(_matches_cf(cfs["malware"], "Patch Adams 1998 1080p WEB-DL"))
+        self.assertFalse(_matches_cf(cfs["malware"], "The Pass 2016 1080p"))
+        self.assertFalse(_matches_cf(cfs["malware"], "The Batman 2022 1080p"))
+        self.assertTrue(_matches_cf(cfs["malware"], "Movie.2026.setup.exe"))
+        self.assertTrue(_matches_cf(cfs["malware"], "Show.rarpass.keygen"))
+
+        self.assertTrue(_matches_cf(cfs["cam"], "Movie.2026.HDCAM.mkv"))
+        self.assertTrue(_matches_cf(cfs["cam"], "Show.S01E01.KORSUB.1080p.mkv"))
+        self.assertFalse(_matches_cf(cfs["cam"], "Show.S01E01.1080p.WEB-DL.DDP5.1.HDR.H.265.mkv"))
+
+        self.assertTrue(_matches_cf(cfs["foreign_dub"], "Severance.S01.1080p.LostFilm.mkv"))
+        self.assertTrue(_matches_cf(cfs["foreign_dub"], "Film.TRUEFRENCH.1080p.mkv"))
+        self.assertFalse(_matches_cf(cfs["foreign_dub"], "Severance.S01.1080p.MULTI.LostFilm.mkv"))
+        self.assertFalse(_matches_cf(cfs["foreign_dub"], "The.Spanish.Princess.S01E01.1080p.WEB-DL"))
+        self.assertFalse(_matches_cf(cfs["foreign_dub"], "Russian.Doll.S01E01.1080p.WEB-DL"))
+
+        # 2. Full mock Sonarr & Radarr sync: upgrades legacy CF, creates 3 presets, fixes QualityDefinition, updates ImportList & existing media
+        with tempfile.TemporaryDirectory() as tmpdir:
+            orig_ap_cfg = arr_profiles.CONFIG_FILE
+            orig_sm_cfg = settings_manager.CONFIG_PROPERTIES_PATH
+            arr_profiles.CONFIG_FILE = os.path.join(tmpdir, "config.properties")
+            settings_manager.CONFIG_PROPERTIES_PATH = arr_profiles.CONFIG_FILE
+            try:
+                fake_cfs = [
+                    {"id": 1, "name": "No Executables & Malware", "includeCustomFormatWhenRenaming": False,
+                     "specifications": [{"implementation": "ReleaseTitleSpecification", "negate": False, "required": True,
+                                         "fields": [{"name": "value", "value": r"\b(pass|patch|exe)\b"}]}]},
+                    {"id": 2, "name": "No Foreign Dubs (Keep Original / EN / TR)", "includeCustomFormatWhenRenaming": False,
+                     "specifications": [{"implementation": "LanguageSpecification", "negate": True, "required": True,
+                                         "fields": [{"name": "value", "value": -2}]}]},
+                ]
+                fake_schema = {
+                    "cutoff": 1,
+                    "language": {"id": -2, "name": "Original"},
+                    "items": [
+                        {"quality": {"id": 0, "name": "Unknown"}, "items": [], "allowed": False},
+                        {"quality": {"id": 25, "name": "CAM"}, "items": [], "allowed": False},
+                        {"quality": {"id": 1, "name": "SDTV"}, "items": [], "allowed": False},
+                        {"name": "WEB 720p", "id": 1001, "allowed": False, "items": [
+                            {"quality": {"id": 14, "name": "WEBRip-720p"}, "items": [], "allowed": False},
+                            {"quality": {"id": 5, "name": "WEBDL-720p"}, "items": [], "allowed": False},
+                        ]},
+                        {"name": "WEB 1080p", "id": 1002, "allowed": False, "items": [
+                            {"quality": {"id": 15, "name": "WEBRip-1080p"}, "items": [], "allowed": False},
+                            {"quality": {"id": 3, "name": "WEBDL-1080p"}, "items": [], "allowed": False},
+                        ]},
+                        {"name": "WEB 2160p", "id": 1003, "allowed": False, "items": [
+                            {"quality": {"id": 18, "name": "WEBRip-2160p"}, "items": [], "allowed": False},
+                            {"quality": {"id": 19, "name": "WEBDL-2160p"}, "items": [], "allowed": False},
+                        ]},
+                        {"quality": {"id": 20, "name": "Bluray-1080p Remux"}, "items": [], "allowed": False},
+                    ],
+                    "formatItems": [{"format": 1, "name": "No Executables & Malware", "score": 0},
+                                    {"format": 2, "name": "No Foreign Dubs (Keep Original / EN / TR)", "score": 0}],
+                }
+                fake_profiles = [
+                    {"id": 3, "name": "HD-720p", "cutoff": 1, "upgradeAllowed": False, "minFormatScore": 0,
+                     "items": arr_profiles._group_web_items_if_needed(fake_schema["items"]),
+                     "formatItems": [{"format": 2, "name": "No Foreign Dubs (Keep Original / EN / TR)", "score": -10000}]},
+                ]
+                fake_qdefs = [
+                    {"id": 11, "title": "WEBDL-1080p", "quality": {"id": 3, "name": "WEBDL-1080p", "resolution": 1080},
+                     "minSize": 4, "maxSize": 45, "preferredSize": 95},
+                    {"id": 17, "title": "Bluray-1080p Remux", "quality": {"id": 20, "name": "Bluray-1080p Remux", "resolution": 1080},
+                     "minSize": 35, "maxSize": None, "preferredSize": 95},
+                ]
+                fake_lists = [{"id": 7, "name": "Plex Watchlist", "qualityProfileId": 3}]
+                fake_series = [{"id": 10, "title": "Severance", "qualityProfileId": 3}]
+                next_ids = {"cf": 10, "qp": 20}
+
+                def _mock_arr(port, key, ep, method="GET", payload=None, timeout=12):
+                    if ep == "/api/v3/customformat" and method == "GET":
+                        return fake_cfs
+                    if ep.startswith("/api/v3/customformat/") and method == "PUT":
+                        cid = int(ep.rsplit("/", 1)[-1])
+                        for i, c in enumerate(fake_cfs):
+                            if c["id"] == cid:
+                                fake_cfs[i] = dict(payload, id=cid)
+                        return payload
+                    if ep == "/api/v3/customformat" and method == "POST":
+                        nid = next_ids["cf"]
+                        next_ids["cf"] += 1
+                        obj = dict(payload, id=nid)
+                        fake_cfs.append(obj)
+                        fake_schema["formatItems"].append({"format": nid, "name": payload["name"], "score": 0})
+                        return obj
+                    if ep == "/api/v3/language":
+                        return [{"id": -1, "name": "Any"}, {"id": -2, "name": "Original"}, {"id": 1, "name": "English"}]
+                    if ep == "/api/v3/qualityprofile/schema":
+                        return fake_schema
+                    if ep == "/api/v3/qualityprofile" and method == "GET":
+                        return fake_profiles
+                    if ep == "/api/v3/qualityprofile" and method == "POST":
+                        nid = next_ids["qp"]
+                        next_ids["qp"] += 1
+                        obj = dict(payload, id=nid)
+                        fake_profiles.append(obj)
+                        return obj
+                    if ep.startswith("/api/v3/qualityprofile/") and method == "PUT":
+                        pid = int(ep.rsplit("/", 1)[-1])
+                        for i, p in enumerate(fake_profiles):
+                            if p["id"] == pid:
+                                fake_profiles[i] = dict(payload, id=pid)
+                        return payload
+                    if ep == "/api/v3/qualitydefinition":
+                        return fake_qdefs
+                    if ep == "/api/v3/qualitydefinition/update" and method == "PUT":
+                        for upd in payload:
+                            for i, qd in enumerate(fake_qdefs):
+                                if qd["id"] == upd["id"]:
+                                    fake_qdefs[i] = upd
+                        return payload
+                    if ep == "/api/v3/importlist" and method == "GET":
+                        return fake_lists
+                    if ep.startswith("/api/v3/importlist/") and method == "PUT":
+                        fake_lists[0] = payload
+                        return payload
+                    if ep == "/api/v3/series" and method == "GET":
+                        return fake_series
+                    if ep == "/api/v3/series/editor" and method == "PUT":
+                        for s in fake_series:
+                            if s["id"] in payload["seriesIds"]:
+                                s["qualityProfileId"] = payload["qualityProfileId"]
+                        return {}
+                    return {}
+
+                res1 = arr_profiles.sync_arr_profiles("sonarr", 8989, "k1", preset="balanced_1080p", apply_to_existing=False, api_fn=_mock_arr)
+                self.assertEqual(res1["active_profile_name"], "PodMedia - Balanced 1080p")
+                self.assertEqual(fake_lists[0]["qualityProfileId"], res1["active_profile_id"])
+                self.assertEqual(fake_series[0]["qualityProfileId"], 3)  # Untouched without apply_to_existing
+                self.assertEqual(fake_qdefs[0]["minSize"], 0.5)
+                self.assertLessEqual(fake_qdefs[0]["preferredSize"], fake_qdefs[0]["maxSize"])
+                self.assertEqual(fake_qdefs[1]["minSize"], 35)  # Remux left untouched
+                legacy_p3 = next(p for p in fake_profiles if p["id"] == 3)
+                self.assertEqual(legacy_p3["minFormatScore"], -1000)
+                self.assertEqual(legacy_p3["formatItems"][0]["score"], -500)
+                bal_p = next(p for p in fake_profiles if p["id"] == res1["active_profile_id"])
+                self.assertEqual(bal_p["cutoff"], 1002)
+                self.assertEqual(bal_p["minFormatScore"], -1000)
+                self.assertEqual(bal_p["language"]["name"], "Original")
+
+                # Second run must be idempotent; apply_to_existing=True updates existing series to uhd_4k
+                self.assertEqual(res1["updated_existing"], 0)
+                res2 = arr_profiles.sync_arr_profiles("sonarr", 8989, "k1", preset="balanced_1080p", apply_to_existing=False, api_fn=_mock_arr)
+                self.assertEqual(res2["changes"], [])
+                res3 = arr_profiles.sync_arr_profiles("sonarr", 8989, "k1", preset="uhd_4k", apply_to_existing=True, api_fn=_mock_arr)
+                self.assertEqual(res3["updated_existing"], 1)
+                self.assertEqual(fake_series[0]["qualityProfileId"], res3["active_profile_id"])
+
+                # Settings persistence + save_quality_presets preserves non-quality settings
+                with mock.patch.object(settings_manager, "_sync_arr_quality_profiles_async") as mock_async, \
+                     mock.patch.object(settings_manager, "_sync_sonarr_import_list_monitor"), \
+                     mock.patch.object(settings_manager.podman_manager, "get_containers_using_external_disk", return_value=[]), \
+                     mock.patch.object(settings_manager.podman_manager, "release_external_mounts"):
+                    saved = settings_manager.save_settings({
+                        "movie_quality_preset": "uhd_4k",
+                        "tv_quality_preset": "compact",
+                        "disk_wake_policy": "manual",
+                        "apply_quality_to_existing": True,
+                    })
+                mock_async.assert_called_once_with("uhd_4k", "compact", apply_to_existing=True)
+                self.assertEqual(saved["settings"]["movie_quality_preset"], "uhd_4k")
+                self.assertEqual(saved["settings"]["tv_quality_preset"], "compact")
+
+                settings_manager.save_quality_presets("balanced_1080p", "uhd_4k")
+                after_qs = settings_manager.get_settings()
+                self.assertEqual(after_qs["movie_quality_preset"], "balanced_1080p")
+                self.assertEqual(after_qs["tv_quality_preset"], "uhd_4k")
+                self.assertEqual(after_qs["disk_wake_policy"], "manual")
+            finally:
+                arr_profiles.CONFIG_FILE = orig_ap_cfg
+                settings_manager.CONFIG_PROPERTIES_PATH = orig_sm_cfg
+
+    def test_transfer_workflow_checks_space_skips_stub_rescan_and_sleeps_disk_when_video_off(self):
+        import shutil
+        from collections import namedtuple
+        import bazarr_archive
+        import features
+        import podman_manager
+        import providers
+        import radarr_sonarr_sync
+        from transfer_manager import TransferManager
+
+        DiskUsage = namedtuple("DiskUsage", ["total", "used", "free"])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            src_dir = os.path.join(tmpdir, "local_media")
+            dst_dir = os.path.join(tmpdir, "ext_media")
+            os.makedirs(os.path.join(src_dir, "movies", "Test Movie (2026)"), exist_ok=True)
+            os.makedirs(os.path.join(src_dir, "series", "Test Show", "Season 1"), exist_ok=True)
+            os.makedirs(dst_dir, exist_ok=True)
+
+            mov_file = os.path.join(src_dir, "movies", "Test Movie (2026)", "Test.mkv")
+            partial_file = os.path.join(src_dir, "series", "Test Show", "Season 1", "Ep02.mkv.!qB")
+            with open(mov_file, "wb") as fp:
+                fp.write(b"M" * 4096)
+            with open(partial_file, "wb") as fp:
+                fp.write(b"P" * 1024)
+
+            tm = TransferManager()
+            # Case A: insufficient free space fails before moving any file
+            with mock.patch.object(shutil, "disk_usage", return_value=DiskUsage(1000, 999, 1024)):
+                tm.reset_state()
+                tm.state["active"] = True
+                tm._worker(src_dir, dst_dir, ("movies", "series"))
+            st_err = tm.get_status()
+            self.assertEqual(st_err["phase"], "error")
+            self.assertFalse(st_err["active"])
+            self.assertTrue(os.path.exists(mov_file))
+
+            # Case B: Video mode OFF + Radarr/Sonarr in stub -> moves .mkv, skips .!qB, skips stub rescan, sleeps disk
+            sleep_calls = []
+            tag_calls = []
+            prov_refreshes = []
+            arr_cmds = []
+
+            class _FakeProv:
+                def refresh_library(self, cat):
+                    prov_refreshes.append(cat)
+                    return True
+
+            orig_rdir = radarr_sonarr_sync.RADARR_DIR
+            orig_sdir = radarr_sonarr_sync.SONARR_DIR
+            radarr_sonarr_sync.RADARR_DIR = os.path.join(tmpdir, "missing_r")
+            radarr_sonarr_sync.SONARR_DIR = os.path.join(tmpdir, "missing_s")
+            try:
+                with mock.patch.object(shutil, "disk_usage", return_value=DiskUsage(10**11, 10**9, 9 * 10**10)), \
+                     mock.patch.object(podman_manager, "get_plex_disk_mode", return_value="off"), \
+                     mock.patch.object(podman_manager, "get_disk_wake_policy", return_value="media_only"), \
+                     mock.patch.object(podman_manager, "get_containers_using_external_disk", return_value=[]), \
+                     mock.patch.object(podman_manager, "release_external_mounts", side_effect=lambda power_down=True: sleep_calls.append(power_down)), \
+                     mock.patch.object(radarr_sonarr_sync, "sync_all", return_value={"radarr_updated": 1, "sonarr_updated": 0}), \
+                     mock.patch.object(features, "get_features", return_value={"enable_bazarr": True}), \
+                     mock.patch.object(bazarr_archive, "sync_archive_tags_in_arr", side_effect=lambda: tag_calls.append(True)), \
+                     mock.patch.object(providers, "get_media_server_provider", return_value=_FakeProv()):
+                    tm.reset_state()
+                    tm.state["active"] = True
+                    tm._worker(src_dir, dst_dir, ("movies", "series"))
+
+                st_ok = tm.get_status()
+                self.assertEqual(st_ok["phase"], "completed")
+                self.assertTrue(st_ok["disk_slept"])
+                self.assertEqual(sleep_calls, [True])
+                self.assertEqual(tag_calls, [True])
+                self.assertEqual(prov_refreshes, [])  # External media server off -> no unnecessary scan
+                self.assertTrue(os.path.exists(os.path.join(dst_dir, "movies", "Test Movie (2026)", "Test.mkv")))
+                self.assertFalse(os.path.exists(mov_file))
+                self.assertTrue(os.path.exists(partial_file))  # Incomplete .!qB untouched
+
+                # Verify sync_radarr skips DownloadedMoviesScan when container is in stub mode
+                with mock.patch.object(radarr_sonarr_sync, "reconcile_arr_deletions"), \
+                     mock.patch.object(radarr_sonarr_sync, "_get_api_key", return_value="k1"), \
+                     mock.patch.object(radarr_sonarr_sync, "_is_service_online", return_value=True), \
+                     mock.patch.object(radarr_sonarr_sync, "_api_request", side_effect=[
+                         [{"id": 1, "title": "Test", "path": "/movies/Test Movie (2026)", "hasFile": True, "movieFileId": 9}],
+                         {},
+                     ]), \
+                     mock.patch.object(podman_manager, "get_container_mount_mode", return_value="stub"), \
+                     mock.patch.object(radarr_sonarr_sync, "trigger_radarr_command", side_effect=lambda c: arr_cmds.append(c)):
+                    db_dummy = os.path.join(radarr_sonarr_sync.RADARR_DIR, "radarr.db")
+                    os.makedirs(radarr_sonarr_sync.RADARR_DIR, exist_ok=True)
+                    open(db_dummy, "wb").close()
+                    upd = radarr_sonarr_sync.sync_radarr(external_movies_path=os.path.join(dst_dir, "movies"), local_movies_path=os.path.join(src_dir, "movies"))
+                self.assertEqual(upd, 1)
+                self.assertEqual(arr_cmds, [])
+
+                # Case C: Video mode ON -> keeps disk awake and refreshes both movies & series
+                os.makedirs(os.path.dirname(mov_file), exist_ok=True)
+                with open(mov_file, "wb") as fp:
+                    fp.write(b"X" * 2048)
+                sleep_calls.clear()
+                prov_refreshes.clear()
+                with mock.patch.object(shutil, "disk_usage", return_value=DiskUsage(10**11, 10**9, 9 * 10**10)), \
+                     mock.patch.object(podman_manager, "get_plex_disk_mode", return_value="external"), \
+                     mock.patch.object(podman_manager, "get_disk_wake_policy", return_value="media_only"), \
+                     mock.patch.object(podman_manager, "get_containers_using_external_disk", return_value=["media_center_plex"]), \
+                     mock.patch.object(podman_manager, "release_external_mounts", side_effect=lambda power_down=True: sleep_calls.append(power_down)), \
+                     mock.patch.object(radarr_sonarr_sync, "sync_all", return_value={}), \
+                     mock.patch.object(features, "get_features", return_value={"enable_bazarr": False}), \
+                     mock.patch.object(providers, "get_media_server_provider", return_value=_FakeProv()):
+                    tm.reset_state()
+                    tm.state["active"] = True
+                    tm._worker(src_dir, dst_dir, ("movies",))
+
+                self.assertFalse(tm.get_status()["disk_slept"])
+                self.assertEqual(sleep_calls, [])
+                self.assertEqual(prov_refreshes, ["movies", "series"])
+            finally:
+                radarr_sonarr_sync.RADARR_DIR = orig_rdir
+                radarr_sonarr_sync.SONARR_DIR = orig_sdir
+
+    def test_reconcile_modes_keeps_arr_tools_in_stub_and_caches_transient_ps_timeout(self):
+        import contextlib
+        import subprocess
+        import types
+        import container_runtime
+        import features
+        import podman_manager
+
+        container_runtime.clear_running_cache()
+        try:
+            mount_calls = []
+            run_cmds = []
+
+            def _mock_ensure_mounts(use_external_disk=True, target_containers=None):
+                mount_calls.append((bool(use_external_disk), set(target_containers or ())))
+                return iter([])
+
+            feats_all = {
+                "media_server": "plex",
+                "enable_downloads": True,
+                "enable_bazarr": True,
+                "enable_vpn": False,
+                "enable_jellyseerr": False,
+                "enable_music": True,
+                "enabled_modes": ["video", "downloads", "music"],
+            }
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(features, "get_features", return_value=feats_all))
+                stack.enter_context(mock.patch.object(podman_manager, "get_disk_wake_policy", return_value="media_only"))
+                stack.enter_context(mock.patch.object(podman_manager, "is_plextraktsync_configured", return_value=False))
+                stack.enter_context(mock.patch.object(podman_manager, "write_mode_state_file"))
+                stack.enter_context(mock.patch.object(podman_manager, "remove_mode_state_file"))
+                stack.enter_context(mock.patch.object(podman_manager, "ensure_podman_machine", return_value=iter([])))
+                stack.enter_context(mock.patch.object(podman_manager, "ensure_network", return_value=iter([])))
+                stack.enter_context(mock.patch.object(container_runtime, "list_running_containers", return_value=set()))
+                stack.enter_context(mock.patch.object(podman_manager, "get_container_states", return_value=({}, {})))
+                stack.enter_context(mock.patch.object(podman_manager, "ensure_external_mounts", side_effect=_mock_ensure_mounts))
+                stack.enter_context(mock.patch.object(podman_manager, "run_command_generator", side_effect=lambda cmd, cwd=None, force_stub=False: run_cmds.append((cmd, cwd, force_stub)) or iter([])))
+                stack.enter_context(mock.patch.object(podman_manager, "release_external_mounts_with_logs", return_value=iter([])))
+                list(podman_manager.reconcile_modes({"video", "downloads"}))
+
+            # Plex mounts external disk; radarr/sonarr/bazarr stay strictly in stub mode
+            self.assertIn((True, {"media_center_plex"}), mount_calls)
+            self.assertIn((False, {"media_center_radarr", "media_center_sonarr", "media_center_bazarr"}), mount_calls)
+            plex_cmd = next(r for r in run_cmds if "plex" in str(r[1]))
+            tools_cmd = next(r for r in run_cmds if "tools" in str(r[1]))
+            self.assertFalse(plex_cmd[2])
+            self.assertTrue(tools_cmd[2])
+
+            # Transient subprocess timeout falls back to recent running cache instead of flapping UI OFF
+            with mock.patch.object(container_runtime, "cli", return_value="podman"), \
+                 mock.patch.object(container_runtime.subprocess, "run", return_value=types.SimpleNamespace(returncode=0, stdout="media_center_plex\nmedia_center_radarr\n")):
+                live = container_runtime.list_running_containers("media_center_")
+            self.assertEqual(live, {"media_center_plex", "media_center_radarr"})
+
+            with mock.patch.object(container_runtime, "cli", return_value="podman"), \
+                 mock.patch.object(container_runtime.subprocess, "run", side_effect=subprocess.TimeoutExpired("podman", 10)):
+                cached = container_runtime.list_running_containers("media_center_")
+            self.assertEqual(cached, {"media_center_plex", "media_center_radarr"})
+
+            with mock.patch.object(container_runtime, "cli", return_value="podman"), \
+                 mock.patch.object(container_runtime.subprocess, "run", return_value=types.SimpleNamespace(returncode=0, stdout="")):
+                stopped = container_runtime.list_running_containers("media_center_")
+            self.assertEqual(stopped, set())
+        finally:
+            container_runtime.clear_running_cache()
 
     def test_no_personal_leaks_in_tracked_files(self):
         import re

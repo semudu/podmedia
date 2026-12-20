@@ -1037,7 +1037,12 @@ def sync_radarr(external_movies_path=None, local_movies_path=None):
             reconcile_arr_deletions()
             if updated_count > 0:
                 print(f"🎬 [RadarrSync] Updated {updated_count} movies via Radarr API.")
-                trigger_radarr_command("DownloadedMoviesScan")
+                try:
+                    import podman_manager
+                    if podman_manager.get_container_mount_mode("media_center_radarr") != "stub":
+                        trigger_radarr_command("DownloadedMoviesScan")
+                except Exception:
+                    pass
             return updated_count
         except Exception as e:
             print("Error during Radarr API sync:", e)
@@ -1291,7 +1296,12 @@ def sync_sonarr(external_series_path=None, local_series_path=None):
             reconcile_arr_deletions()
             if updated_count > 0:
                 print(f"📺 [SonarrSync] Updated {updated_count} series via Sonarr API.")
-                trigger_sonarr_command("RescanSeries")
+                try:
+                    import podman_manager
+                    if podman_manager.get_container_mount_mode("media_center_sonarr") != "stub":
+                        trigger_sonarr_command("RescanSeries")
+                except Exception:
+                    pass
             return updated_count
         except Exception as e:
             print("Error during Sonarr API sync:", e)

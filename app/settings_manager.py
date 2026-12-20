@@ -424,6 +424,60 @@ def _sync_sonarr_import_list_monitor(strategy):
     return changed
 
 
+def save_quality_presets(movie_preset, tv_preset):
+    """Persists ONLY movie_quality_preset and tv_quality_preset into [automation] without altering other settings."""
+    import arr_profiles
+
+    mv = arr_profiles.normalize_quality_preset(movie_preset)
+    tv = arr_profiles.normalize_quality_preset(tv_preset)
+    cfg = configparser.ConfigParser()
+    if os.path.exists(CONFIG_PROPERTIES_PATH):
+        cfg.read(CONFIG_PROPERTIES_PATH, encoding="utf-8")
+    if not cfg.has_section("automation"):
+        cfg.add_section("automation")
+    cfg.set("automation", "movie_quality_preset", mv)
+    cfg.set("automation", "tv_quality_preset", tv)
+    os.makedirs(os.path.dirname(CONFIG_PROPERTIES_PATH), exist_ok=True)
+    with open(CONFIG_PROPERTIES_PATH, "w", encoding="utf-8") as f:
+        cfg.write(f)
+    return {"movie_quality_preset": mv, "tv_quality_preset": tv}
+
+
+def _sync_arr_quality_profiles(movie_preset, tv_preset, apply_to_existing=False):
+    """Applies configured PodMedia Quality Profiles directly to online Radarr and Sonarr instances."""
+    import arr_profiles
+
+    results = {}
+    targets = (
+        ("radarr", 7878, radarr_sonarr_sync.RADARR_DIR, movie_preset),
+        ("sonarr", 8989, radarr_sonarr_sync.SONARR_DIR, tv_preset),
+    )
+    for kind, port, cfg_dir, preset in targets:
+        key = radarr_sonarr_sync._get_api_key(os.path.join(cfg_dir, "config.xml"))
+        if not key or not radarr_sonarr_sync._is_service_online(f"http://127.0.0.1:{port}", key):
+            continue
+        try:
+            results[kind] = arr_profiles.sync_arr_profiles(
+                kind,
+                port,
+                key,
+                preset=preset,
+                apply_to_existing=bool(apply_to_existing),
+            )
+        except Exception as exc:
+            results[kind] = {"error": str(exc)}
+    return results
+
+
+def _sync_arr_quality_profiles_async(movie_preset, tv_preset, apply_to_existing=False):
+    import threading
+    threading.Thread(
+        target=_sync_arr_quality_profiles,
+        args=(movie_preset, tv_preset, bool(apply_to_existing)),
+        daemon=True,
+    ).start()
+
+
 def get_settings():
     cfg = configparser.ConfigParser()
     if os.path.exists(CONFIG_PROPERTIES_PATH):
@@ -437,8 +491,16 @@ def get_settings():
 
     import features
     import container_runtime
+    import arr_profiles
     feats = features.get_features()
     rt_info = container_runtime.get_runtime_info()
+
+    movie_quality_preset = arr_profiles.normalize_quality_preset(
+        cfg.get("automation", "movie_quality_preset", fallback=arr_profiles.DEFAULT_QUALITY_PRESET)
+    )
+    tv_quality_preset = arr_profiles.normalize_quality_preset(
+        cfg.get("automation", "tv_quality_preset", fallback=arr_profiles.DEFAULT_QUALITY_PRESET)
+    )
 
     legacy_watched = cfg.get("automation", "watched_media_action", fallback="keep").strip()
     if legacy_watched not in _VALID_MOVIE_ACTIONS:
@@ -466,6 +528,8 @@ def get_settings():
         "watched_tv_action": watched_tv_action,
         "tv_download_strategy": tv_strategy,
         "tv_prefetch_buffer": tv_buffer,
+        "movie_quality_preset": movie_quality_preset,
+        "tv_quality_preset": tv_quality_preset,
         "disk_wake_policy": cfg.get("automation", "disk_wake_policy", fallback="media_only"),
         "idle_exit": feats["idle_exit"],
         "subtitle_languages": feats["subtitle_languages"],
@@ -569,6 +633,21 @@ def save_settings(payload):
     except Exception:
         tv_prefetch_buffer = 3
 
+    import arr_profiles
+    old_movie_preset = arr_profiles.normalize_quality_preset(
+        cfg.get("automation", "movie_quality_preset", fallback=arr_profiles.DEFAULT_QUALITY_PRESET)
+    )
+    old_tv_preset = arr_profiles.normalize_quality_preset(
+        cfg.get("automation", "tv_quality_preset", fallback=arr_profiles.DEFAULT_QUALITY_PRESET)
+    )
+    movie_quality_preset = arr_profiles.normalize_quality_preset(
+        payload.get("movie_quality_preset", old_movie_preset)
+    )
+    tv_quality_preset = arr_profiles.normalize_quality_preset(
+        payload.get("tv_quality_preset", old_tv_preset)
+    )
+    apply_quality_existing = bool(payload.get("apply_quality_to_existing", False))
+
     disk_wake = str(payload.get("disk_wake_policy", "media_only")).strip().lower()
     if disk_wake not in ("media_only", "manual", "always"):
         disk_wake = "media_only"
@@ -597,6 +676,8 @@ def save_settings(payload):
     cfg.set("automation", "watched_tv_action", watched_tv_action)
     cfg.set("automation", "tv_download_strategy", tv_download_strategy)
     cfg.set("automation", "tv_prefetch_buffer", str(tv_prefetch_buffer))
+    cfg.set("automation", "movie_quality_preset", movie_quality_preset)
+    cfg.set("automation", "tv_quality_preset", tv_quality_preset)
     cfg.set("automation", "disk_wake_policy", disk_wake)
     cfg.set("automation", "music_start_slskd", "true" if music_start_slskd else "false")
     cfg.set("automation", "delete_disliked_music", "true" if delete_disliked_music else "false")
@@ -696,6 +777,16 @@ def save_settings(payload):
     except Exception:
         pass
     _sync_sonarr_import_list_monitor(tv_download_strategy)
+    if (
+        movie_quality_preset != old_movie_preset
+        or tv_quality_preset != old_tv_preset
+        or apply_quality_existing
+    ):
+        _sync_arr_quality_profiles_async(
+            movie_quality_preset,
+            tv_quality_preset,
+            apply_to_existing=apply_quality_existing,
+        )
     if disk_wake in ("media_only", "manual"):
         try:
             if not podman_manager.get_containers_using_external_disk():
@@ -795,6 +886,8 @@ def reset_to_defaults():
         "watched_tv_action": "keep",
         "tv_download_strategy": "first_season_progressive",
         "tv_prefetch_buffer": 3,
+        "movie_quality_preset": "balanced_1080p",
+        "tv_quality_preset": "balanced_1080p",
         "disk_wake_policy": "media_only",
         "music_start_slskd": True,
         "delete_disliked_music": True,

@@ -357,11 +357,31 @@ class MediaWatcher(threading.Thread):
 
         last_ext_connected = False
         containers_active = True
+        was_transferring = False
         loop_counter = 0
 
         while self.running:
             time.sleep(self.poll_interval)
             loop_counter += 1
+
+            # Pause watcher & periodic sync/cleanup work during active external disk transfers
+            transfer_active = False
+            try:
+                from transfer_manager import transfer_manager
+                transfer_active = bool((transfer_manager.get_status() or {}).get("active"))
+            except Exception:
+                pass
+            if transfer_active:
+                was_transferring = True
+                continue
+            if was_transferring:
+                was_transferring = False
+                for cat, path in list(self.target_folders.items()):
+                    try:
+                        self.fast_signatures[cat] = self.get_fast_signature(path, depth=2 if cat == 'music' else 1)
+                        self.snapshots[cat] = self.get_folder_snapshot(path)
+                    except Exception:
+                        pass
 
             # Check container status every 3 iterations (~9 seconds)
             if loop_counter % 3 == 0:
@@ -645,6 +665,12 @@ def _push_item_to_radarr_or_sonarr(kind, obj):
             q_id = lists[0].get("qualityProfileId") if lists else None
             root_path = lists[0].get("rootFolderPath") if lists else None
             if not q_id:
+                try:
+                    import arr_profiles
+                    q_id = arr_profiles.get_preferred_profile_id("radarr", 7878, api_key)
+                except Exception:
+                    q_id = None
+            if not q_id:
                 profs = radarr_sonarr_sync._api_request("http://127.0.0.1:7878", api_key, "/api/v3/qualityprofile") or []
                 q_id = profs[0]["id"] if profs else 1
             if not root_path:
@@ -681,6 +707,12 @@ def _push_item_to_radarr_or_sonarr(kind, obj):
             lists = radarr_sonarr_sync._api_request("http://127.0.0.1:8989", api_key, "/api/v3/importlist") or []
             q_id = lists[0].get("qualityProfileId") if lists else None
             root_path = lists[0].get("rootFolderPath") if lists else None
+            if not q_id:
+                try:
+                    import arr_profiles
+                    q_id = arr_profiles.get_preferred_profile_id("sonarr", 8989, api_key)
+                except Exception:
+                    q_id = None
             if not q_id:
                 profs = radarr_sonarr_sync._api_request("http://127.0.0.1:8989", api_key, "/api/v3/qualityprofile") or []
                 q_id = profs[0]["id"] if profs else 1
@@ -3344,6 +3376,14 @@ def run_watched_cleanup_gen(mode=None):
     import features
     import podman_manager
     import radarr_sonarr_sync
+
+    try:
+        from transfer_manager import transfer_manager
+        if (transfer_manager.get_status() or {}).get("active"):
+            yield "[!] Aktif harici disk aktarımı sürüyor; izlenen içerik temizliği ertelendi.\n"
+            return
+    except Exception:
+        pass
 
     if mode is not None:
         movie_mode = str(mode).strip()

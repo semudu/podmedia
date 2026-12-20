@@ -3,12 +3,22 @@ import json
 import shutil
 import subprocess
 import configparser
+import threading
 import time
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_FILE = os.path.join(PROJECT_ROOT, "config.properties")
 
 _runtime_cache = {"ts": 0, "info": None}
+_running_cache_lock = threading.Lock()
+_last_running_cache = {"ts": 0.0, "names": set(), "valid": False}
+
+
+def clear_running_cache():
+    with _running_cache_lock:
+        _last_running_cache["ts"] = 0.0
+        _last_running_cache["names"] = set()
+        _last_running_cache["valid"] = False
 
 
 def subproc_kwargs():
@@ -160,19 +170,32 @@ def is_machine_running():
 
 
 def list_running_containers(prefix="media_center_"):
-    """Returns set of running container names matching prefix."""
+    """Returns set of running container names matching prefix, falling back briefly on transient CLI timeouts."""
     names = set()
+    pref = prefix or ""
     try:
         cmd = [cli(), "ps", "--format", "{{.Names}}"]
-        if prefix:
-            cmd = [cli(), "ps", "--filter", f"name={prefix}", "--format", "{{.Names}}"]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=5, **subproc_kwargs())
+        if pref:
+            cmd = [cli(), "ps", "--filter", f"name={pref}", "--format", "{{.Names}}"]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=10, **subproc_kwargs())
         if res.returncode == 0:
             for line in res.stdout.strip().splitlines():
                 if line.strip():
                     names.add(line.strip())
+            with _running_cache_lock:
+                if not pref:
+                    _last_running_cache["names"] = set(names)
+                else:
+                    kept = {n for n in _last_running_cache["names"] if not n.startswith(pref)}
+                    _last_running_cache["names"] = kept | set(names)
+                _last_running_cache["ts"] = time.time()
+                _last_running_cache["valid"] = True
+            return names
     except Exception:
         pass
+    with _running_cache_lock:
+        if _last_running_cache["valid"] and (time.time() - _last_running_cache["ts"] < 30.0):
+            return {n for n in _last_running_cache["names"] if (not pref) or n.startswith(pref)}
     return names
 
 

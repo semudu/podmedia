@@ -568,11 +568,13 @@ class AppHandler(BaseHTTPRequestHandler):
 
         elif path == '/api/transfer/status':
             transfer_state = transfer_manager.get_status()
-            ext_disk = podman_manager.get_external_disk_info()
-            self.send_json({
-                "transfer": transfer_state,
-                "disk": ext_disk
-            })
+            if transfer_state.get("active"):
+                self.send_json({"transfer": transfer_state})
+            else:
+                self.send_json({
+                    "transfer": transfer_state,
+                    "disk": podman_manager.get_external_disk_info(),
+                })
 
         elif path == '/api/transfer/start':
             ext_disk = podman_manager.get_external_disk_info()
@@ -936,6 +938,38 @@ class AppHandler(BaseHTTPRequestHandler):
                     _schedule_web_self_restart(self.server)
             except Exception as e:
                 self.send_json({"status": "error", "message": str(e)}, 400)
+        elif path == '/api/arr/profiles/apply':
+            try:
+                payload = self._read_json_body()
+                import arr_profiles
+                import settings_manager
+                cur = settings_manager.get_settings()
+                movie_preset = arr_profiles.normalize_quality_preset(
+                    payload.get("movie_quality_preset", cur.get("movie_quality_preset"))
+                )
+                tv_preset = arr_profiles.normalize_quality_preset(
+                    payload.get("tv_quality_preset", cur.get("tv_quality_preset"))
+                )
+                settings_manager.save_quality_presets(movie_preset, tv_preset)
+                results = settings_manager._sync_arr_quality_profiles(
+                    movie_preset,
+                    tv_preset,
+                    apply_to_existing=True,
+                )
+                r_res = results.get("radarr")
+                s_res = results.get("sonarr")
+                self.send_json({
+                    "status": "ok",
+                    "movie_quality_preset": movie_preset,
+                    "tv_quality_preset": tv_preset,
+                    "radarr_online": isinstance(r_res, dict) and "error" not in r_res,
+                    "sonarr_online": isinstance(s_res, dict) and "error" not in s_res,
+                    "movies_updated": int((r_res or {}).get("updated_existing", 0)) if isinstance(r_res, dict) else 0,
+                    "series_updated": int((s_res or {}).get("updated_existing", 0)) if isinstance(s_res, dict) else 0,
+                    "results": results,
+                })
+            except Exception as e:
+                self.send_json({"status": "error", "message": str(e)}, 500)
         elif path == '/api/bootstrap/run':
             try:
                 import bootstrapper

@@ -32,6 +32,8 @@ class TransferManager:
             "eta_seconds": 0,
             "message": "Hazır",
             "stop_requested": None,  # None, "immediate", "graceful"
+            "disk_slept": False,
+            "skipped_locked": 0,
             "error": None
         }
 
@@ -92,15 +94,33 @@ class TransferManager:
                 except Exception:
                     pass
 
-    def _trigger_plex_scan(self):
-        """Notifies Plex to refresh sections so moved files are immediately linked."""
+    def _trigger_media_server_scan(self):
+        """Notifies active media server (Plex or Jellyfin) only when mounting the real external disk."""
         try:
-            import media_watcher
-            headers = media_watcher._plex_headers()
-            req = urllib.request.Request("http://localhost:32400/library/sections/all/refresh", headers=headers)
-            urllib.request.urlopen(req, timeout=3).close()
+            import podman_manager
+            if podman_manager.get_plex_disk_mode() != "external":
+                return False
+            from providers import get_media_server_provider
+            prov = get_media_server_provider()
+            ok_m = prov.refresh_library("movies")
+            ok_s = prov.refresh_library("series")
+            return bool(ok_m or ok_s)
         except Exception:
-            pass
+            return False
+
+    def _is_file_locked(self, path):
+        """Best-effort non-blocking check to skip files still actively open for writing."""
+        try:
+            with open(path, "r+b"):
+                return False
+        except PermissionError:
+            try:
+                with open(path, "rb"):
+                    return os.access(path, os.W_OK)
+            except OSError:
+                return True
+        except OSError:
+            return True
 
     def _worker(self, source_base, target_base, categories):
         try:
@@ -122,6 +142,7 @@ class TransferManager:
 
             file_list = []
             total_bytes = 0
+            skipped_locked = 0
 
             # Scan files in specified categories (e.g. movies, series)
             for cat in categories:
@@ -131,11 +152,20 @@ class TransferManager:
 
                 for root, dirs, files in os.walk(cat_src):
                     for f in files:
-                        # Skip system/temporary clutter
-                        if f.startswith('.') or f.endswith('.tmp') or f.lower() in ('thumbs.db', 'desktop.ini'):
+                        # Skip system, temporary, and active download partial files
+                        f_low = f.lower()
+                        if (
+                            f.startswith('.')
+                            or f_low.endswith(('.tmp', '.part', '.!qb', '.crdownload', '.partial'))
+                            or f_low in ('thumbs.db', 'desktop.ini')
+                        ):
                             continue
-                        
+
                         src_path = os.path.join(root, f)
+                        if self._is_file_locked(src_path):
+                            skipped_locked += 1
+                            continue
+
                         rel_path = os.path.relpath(src_path, source_base)
                         dst_path = os.path.join(target_base, rel_path)
 
@@ -146,12 +176,37 @@ class TransferManager:
                         except Exception:
                             pass
 
+            with self.lock:
+                self.state["skipped_locked"] = skipped_locked
+
             if not file_list:
+                msg = (
+                    f"Aktarılmaya hazır dosya yok ({skipped_locked} dosya halen yazılıyor/kilitli)."
+                    if skipped_locked > 0
+                    else "Yerel diskte aktarılacak film veya dizi bulunamadı."
+                )
                 with self.lock:
                     self.state["active"] = False
                     self.state["phase"] = "completed"
-                    self.state["message"] = "Yerel diskte aktarılacak film veya dizi bulunamadı."
+                    self.state["message"] = msg
                 return
+
+            try:
+                usage = shutil.disk_usage(target_base)
+                required_bytes = total_bytes + (256 * 1024 * 1024)
+                if usage.free < required_bytes:
+                    need_gb = round(total_bytes / (1024**3), 2)
+                    free_gb = round(usage.free / (1024**3), 2)
+                    with self.lock:
+                        self.state["active"] = False
+                        self.state["phase"] = "error"
+                        self.state["error"] = (
+                            f"Harici diskte yeterli boş alan yok (Gerekli: {need_gb} GB + tampon, Mevcut: {free_gb} GB)."
+                        )
+                        self.state["message"] = self.state["error"]
+                    return
+            except Exception:
+                pass
 
             with self.lock:
                 self.state["phase"] = "transferring"
@@ -161,6 +216,7 @@ class TransferManager:
 
             overall_bytes_done = 0
             files_done = 0
+            stopped_graceful = False
             speed_window = []  # List of (timestamp, bytes)
             chunk_size = 8 * 1024 * 1024  # 8 MB high performance chunk for fast USB 3.0 / SSD transfers
 
@@ -168,16 +224,14 @@ class TransferManager:
                 # 1. Check if Graceful Stop was requested before starting a new file
                 with self.lock:
                     if self.state["stop_requested"] == "graceful":
-                        self.state["active"] = False
-                        self.state["phase"] = "completed"
-                        self.state["message"] = f"Kontrollü durduruldu. Son tamamlanan dosya: {files_done} adet dosya aktarıldı."
+                        stopped_graceful = True
                         break
 
                     if self.state["stop_requested"] == "immediate":
                         self.state["active"] = False
                         self.state["phase"] = "cancelled"
                         self.state["message"] = "Aktarım hemen durduruldu."
-                        break
+                        return
 
                     self.state["current_file"] = filename
                     self.state["current_file_total"] = file_size
@@ -293,8 +347,8 @@ class TransferManager:
             for cat in categories:
                 self._cleanup_empty_dirs(os.path.join(source_base, cat))
 
-            # Rescan Plex
-            self._trigger_plex_scan()
+            # Rescan active media server only if it actually mounts the external archive
+            self._trigger_media_server_scan()
 
             # Synchronize Radarr and Sonarr paths so they immediately recognize moved files
             try:
@@ -303,19 +357,36 @@ class TransferManager:
             except Exception as se:
                 print("Warning syncing Radarr/Sonarr after transfer:", se)
 
-            # Tag newly archived external-disk movies/series so Bazarr stays quiet in stub mode
+            # Tag newly archived external-disk movies/series when Bazarr is enabled
             try:
-                import bazarr_archive
-                bazarr_archive.sync_archive_tags_in_arr()
+                import features
+                if features.get_features().get("enable_bazarr"):
+                    import bazarr_archive
+                    bazarr_archive.sync_archive_tags_in_arr()
             except Exception as be:
                 print("Warning syncing Bazarr archive tags after transfer:", be)
 
+            # Auto-sleep external disk after transfer when no active container uses it (Video mode OFF)
+            disk_slept = False
+            try:
+                import podman_manager
+                if podman_manager.get_disk_wake_policy() != "always" and not podman_manager.get_containers_using_external_disk():
+                    podman_manager.release_external_mounts(power_down=True)
+                    disk_slept = True
+            except Exception as re_err:
+                print("Warning auto-sleeping external disk after transfer:", re_err)
+
+            sleep_note = " ve harici disk uyku moduna alındı." if disk_slept else "."
+            skip_note = f" ({skipped_locked} kilitli dosya atlandı.)" if skipped_locked > 0 else ""
             with self.lock:
-                if self.state["phase"] != "completed":
-                    self.state["active"] = False
-                    self.state["phase"] = "completed"
+                self.state["disk_slept"] = disk_slept
+                self.state["active"] = False
+                self.state["phase"] = "completed"
+                if stopped_graceful:
+                    self.state["message"] = f"Kontrollü durduruldu: {files_done} dosya aktarıldı{sleep_note}{skip_note}"
+                else:
                     self.state["overall_percent"] = 100.0
-                    self.state["message"] = f"Tüm aktarım başarıyla tamamlandı! {files_done} dosya harici diske taşındı."
+                    self.state["message"] = f"Tüm aktarım başarıyla tamamlandı! {files_done} dosya harici diske taşındı{sleep_note}{skip_note}"
 
         except Exception as e:
             with self.lock:
