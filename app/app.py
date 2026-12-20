@@ -43,6 +43,43 @@ def _stop_tray_cleanly():
         _active_tray = None
 
 
+def _schedule_web_self_restart(httpd_server):
+    """Restarts ONLY the PodMedia web/tray process cleanly without stopping running containers."""
+    def _async_restart_web():
+        time.sleep(0.4)
+        try:
+            httpd_server.server_close()
+        except Exception:
+            pass
+        try:
+            import subprocess
+            app_script = os.path.abspath(__file__)
+            if os.name == 'nt':
+                pythonw_exe = os.path.join(os.path.dirname(sys.executable), 'pythonw.exe')
+                if not os.path.exists(pythonw_exe):
+                    pythonw_exe = sys.executable
+                DETACHED_PROCESS = 0x00000008
+                CREATE_NEW_PROCESS_GROUP = 0x00000200
+                subprocess.Popen(
+                    [pythonw_exe, app_script, '--daemon'],
+                    cwd=podman_manager.project_root,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    close_fds=True,
+                    creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+                )
+            else:
+                kwargs = podman_manager.subproc_kwargs()
+                subprocess.Popen([sys.executable, app_script, '--daemon'], **kwargs)
+        except Exception as e:
+            print("Self-restart error:", e)
+        _stop_tray_cleanly()
+        os._exit(0)
+
+    threading.Thread(target=_async_restart_web, daemon=True).start()
+
+
 def get_action_generator(action, target):
     """Routes UI & CLI action requests to the declarative mode/container engine in podman_manager."""
     states, groups = podman_manager.get_container_states()
@@ -122,6 +159,10 @@ def get_action_generator(action, target):
     elif action == 'rollback-image':
         import image_manager
         return image_manager.rollback_service_image_gen(target)
+
+    elif action == 'update-app':
+        import app_updater
+        return app_updater.apply_app_update_gen()
 
     else:
         def empty_gen():
@@ -265,11 +306,12 @@ class AppHandler(BaseHTTPRequestHandler):
             return
 
         if path == '/api/v1/schema':
+            import app_updater
             self.send_json({
                 "openapi": "3.0.3",
                 "info": {
                     "title": "PodMedia Local Control & Provisioning API",
-                    "version": "1.0.0",
+                    "version": app_updater.get_current_version(),
                     "description": "Zero-telemetry local-first API for controlling media modes, external disk sleep/wake, onboarding, and diagnostics.",
                 },
                 "paths": {
@@ -284,6 +326,8 @@ class AppHandler(BaseHTTPRequestHandler):
                     "/api/images/status": {"get": {"summary": "Per-service pinned release baseline vs active/overridden container image versions"}},
                     "/api/images/update": {"post": {"summary": "Safely update a single service image (pulls first, preserves disk/VPN state)"}},
                     "/api/images/rollback": {"post": {"summary": "Roll a service back to PodMedia's pinned release baseline"}},
+                    "/api/app/update/status": {"get": {"summary": "Check upstream GitHub repository for PodMedia app version updates"}},
+                    "/api/app/update/apply": {"post": {"summary": "Apply PodMedia application update and self-restart cleanly without stopping containers"}},
                     "/api/onboarding/preflight": {"get": {"summary": "Non-secret OS/runtime/disk/network diagnostics and attached drive list"}},
                     "/api/onboarding/start-runtime": {"post": {"summary": "Start Podman machine / user socket if offline"}},
                     "/api/onboarding/complete": {"post": {"summary": "Save onboarding choices, initialize configs/keys, and sync network"}},
@@ -465,6 +509,7 @@ class AppHandler(BaseHTTPRequestHandler):
             import features
             import container_runtime
             import network_watchdog
+            import app_updater
             feats = features.get_features()
             containers, groups = podman_manager.get_container_states()
             if not is_busy:
@@ -478,6 +523,7 @@ class AppHandler(BaseHTTPRequestHandler):
             ms_c = podman_manager.get_active_media_server_container()
             plex_disk_mode = podman_manager.get_plex_disk_mode(containers.get(ms_c, False))
             self.send_json({
+                "app_version": app_updater.get_current_version(),
                 "containers": containers,
                 "groups": groups,
                 "features": feats,
@@ -631,6 +677,15 @@ class AppHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 self.send_json({"status": "error", "message": str(e)}, 500)
 
+        elif path == '/api/app/update/status':
+            try:
+                import app_updater
+                query = urllib.parse.parse_qs(parsed.query)
+                force = query.get('force', ['0'])[0] == '1'
+                self.send_json({"status": "ok", **app_updater.check_app_update(force=force)})
+            except Exception as e:
+                self.send_json({"status": "error", "message": str(e)}, 500)
+
         elif path == '/api/onboarding/preflight':
             try:
                 import bootstrapper
@@ -688,6 +743,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 return
 
             is_busy = True
+            need_restart = False
             try:
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/event-stream')
@@ -701,6 +757,8 @@ class AppHandler(BaseHTTPRequestHandler):
 
                 generator = get_action_generator(action, target)
                 for line in generator:
+                    if str(line).strip() == 'PODMEDIA_SELF_RESTART':
+                        need_restart = True
                     formatted = line.replace('\n', '\ndata: ')
                     event_data = f"data: {formatted}\n\n"
                     self.wfile.write(event_data.encode('utf-8'))
@@ -714,11 +772,14 @@ class AppHandler(BaseHTTPRequestHandler):
                 print("SSE Streaming error:", e)
             finally:
                 is_busy = False
+            if need_restart:
+                _schedule_web_self_restart(self.server)
 
         else:
             self.send_json({"status": "running", "info": "PodMedia Server"})
 
     def do_POST(self):
+        global is_busy
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         if path.startswith('/api/v1/'):
@@ -790,7 +851,6 @@ class AppHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 self.send_json({"status": "error", "message": str(e)}, 500)
         elif path in ('/api/images/update', '/api/images/rollback'):
-            global is_busy
             if is_busy:
                 self.send_json({"status": "error", "message": "System is currently processing another operation."}, 429)
                 return
@@ -814,6 +874,23 @@ class AppHandler(BaseHTTPRequestHandler):
                 self.send_json(res, status=code)
             except Exception as e:
                 self.send_json({"status": "error", "message": str(e)}, 400)
+        elif path == '/api/app/update/apply':
+            if is_busy:
+                self.send_json({"status": "error", "message": "System is currently processing another operation."}, 429)
+                return
+            try:
+                import app_updater
+                is_busy = True
+                try:
+                    res = app_updater.apply_app_update()
+                finally:
+                    is_busy = False
+                code = 200 if res.get("status") == "ok" else 400
+                self.send_json(res, status=code)
+                if res.get("restarting"):
+                    _schedule_web_self_restart(self.server)
+            except Exception as e:
+                self.send_json({"status": "error", "message": str(e)}, 400)
         elif path == '/api/bootstrap/run':
             try:
                 import bootstrapper
@@ -824,22 +901,7 @@ class AppHandler(BaseHTTPRequestHandler):
             import settings_manager
             new_port = settings_manager.get_settings().get("server_port", PORT)
             self.send_json({"status": "restarting", "port": new_port})
-            def _async_restart_web():
-                time.sleep(0.3)
-                try:
-                    self.server.socket.close()
-                except Exception:
-                    pass
-                try:
-                    import subprocess
-                    app_script = os.path.abspath(__file__)
-                    kwargs = podman_manager.subproc_kwargs()
-                    subprocess.Popen([sys.executable, app_script], **kwargs)
-                except Exception as e:
-                    print("Self-restart error:", e)
-                _stop_tray_cleanly()
-                os._exit(0)
-            threading.Thread(target=_async_restart_web, daemon=True).start()
+            _schedule_web_self_restart(self.server)
         else:
             self.send_json({"status": "error", "message": "Not Found"}, 404)
 
@@ -1011,6 +1073,9 @@ def run():
 
     import image_manager
     image_manager.start_catalog_checker()
+
+    import app_updater
+    app_updater.start_app_update_checker()
 
     print("==================================================")
     print(f" PodMedia running at http://localhost:{PORT}")

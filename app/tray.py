@@ -7,8 +7,16 @@ import urllib.request
 import urllib.parse
 import webbrowser
 import threading
-from PIL import Image, ImageDraw
-import pystray
+try:
+    from PIL import Image, ImageDraw
+except ImportError:
+    Image = None
+    ImageDraw = None
+
+try:
+    import pystray
+except ImportError:
+    pystray = None
 
 import autostart
 import features
@@ -98,6 +106,8 @@ def _is_system_taskbar_dark():
 
 def create_tray_icon():
     """Loads the transparent, full-scale PodMedia mark matching taskbar theme (with transparent fallback)."""
+    if Image is None:
+        raise RuntimeError("Pillow (PIL) is required for System Tray icon")
     base_dir = os.path.dirname(os.path.abspath(__file__))
     candidates = (
         ("web/logo-mark-dark.png", "favicon.ico", "web/logo-mark-light.png")
@@ -335,6 +345,8 @@ class PodMediaTrayApp:
         os._exit(0)
 
     def build_menu(self):
+        if pystray is None:
+            raise RuntimeError("pystray is required for System Tray menu")
         def _player_label(item):
             return self._tr("open_jellyfin") if self._media_server() == "jellyfin" else self._tr("open_plex")
 
@@ -437,6 +449,8 @@ class PodMediaTrayApp:
         )
 
     def run(self):
+        if pystray is None or Image is None:
+            raise RuntimeError("System tray dependencies (pystray/Pillow) are not installed")
         image = create_tray_icon()
         menu = self.build_menu()
         self.icon = pystray.Icon("PodMedia", image, "PodMedia", menu)

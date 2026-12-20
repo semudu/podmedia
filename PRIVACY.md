@@ -10,7 +10,7 @@
 ## Local Integrations You Explicitly Enable
 When you configure optional third-party services or containers inside PodMedia, outbound requests are made directly from your machine to the endpoints you configure:
 - **Media & Subtitle Services:** Container registries (e.g., `lscr.io`, `ghcr.io`) when pulling images; optional Plex.tv, Trakt.tv, ListenBrainz, OpenSubtitles.com, SubDL, or TMDB/TVDB APIs only when enabled or authenticated by you.
-- **Verified Version Catalog Check:** PodMedia periodically reads the static public `versions.json` catalog from its GitHub repository (`raw.githubusercontent.com/semudu/podmedia/main/versions.json`) to notify you when a CI-verified container update is available. This request sends zero user/device identifiers, caches for 6 hours, works completely offline without errors, and never pulls or restarts containers without your explicit click.
+- **Verified Version & App Release Checks:** PodMedia periodically reads static public files from its GitHub repository (`versions.json`, `VERSION`, and optional GitHub Releases metadata) to notify you when a CI-verified container or application update is available. These requests send zero user or device identifiers, cache for 6 hours, work completely offline without errors, and never pull or restart containers without your explicit click.
 - **External Drives:** Drive serial numbers and volume labels are stored solely locally in `disk_config.json` and `.podmedia_disk_id` so PodMedia can identify your registered archive disk reliably across USB reconnects.
 
 ## GDPR / KVKK Alignment

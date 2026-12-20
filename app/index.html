@@ -19,8 +19,8 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/web/base.css?v=1.2.3">
-    <link rel="stylesheet" href="/web/v1_extensions.css?v=1.2.3">
+    <link rel="stylesheet" href="/web/base.css?v=1.2.4">
+    <link rel="stylesheet" href="/web/v1_extensions.css?v=1.2.4">
 </head>
 <body>
 
@@ -32,7 +32,7 @@
                     <img class="logo-light" src="/web/logo-mark-light.png?v=1.2.1" alt="PodMedia">
                     <img class="logo-dark" src="/web/logo-mark-dark.png?v=1.2.1" alt="PodMedia">
                 </div>
-                <h1>PodMedia <span class="brand-ver">v1.0</span></h1>
+                <h1>PodMedia <span class="brand-ver" id="app-header-ver">v1.0.0</span></h1>
             </div>
             <nav class="nav-tabs" role="tablist">
                 <button class="nav-tab active" id="tab-overview" onclick="switchView('overview')" data-i18n="tabOverview">Ana Sayfa</button>
@@ -230,7 +230,7 @@
                     <span data-i18n="adminSystemTitle">Sistem & Disk Yönetimi</span>
                 </div>
                 <div class="tools-strip">
-                    <button class="btn btn-sm btn-primary" id="admin-updates-btn" onclick="PodMediaV1.updateAllAvailableImages()" style="display: none;"></button>
+                    <button class="btn btn-sm btn-primary" id="admin-updates-btn" onclick="PodMediaV1.openUpdatesPanel()" style="display: none;"></button>
                     <button class="btn btn-sm" onclick="openDiskSelectModal()" data-i18n="diskSelectBtn">Disk Seç</button>
                     <button class="btn btn-sm btn-sleep" id="admin-sleep-btn" onclick="sleepExternalDisk()" style="display: none;" data-i18n="diskSleepBtn">Diski Uyut</button>
                     <button class="btn btn-sm btn-wake" id="admin-wake-btn" onclick="wakeExternalDisk()" style="display: none;" data-i18n="diskWakeBtn">Diski Uyandır</button>
@@ -489,6 +489,49 @@
             </div>
         </div>
 
+        <!-- PodMedia App & Verified Container Updates (Collapsed by Default) -->
+        <details class="panel-box settings-accordion" id="admin-updates-panel" ontoggle="if (this.open && window.PodMediaV1) PodMediaV1.refreshUpdatesPanel();">
+            <summary>
+                <div class="settings-summary-left">
+                    <div class="panel-title">
+                        <svg class="ui-ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                        <span data-i18n="updatesPanelTitle">Güncellemeler &amp; Sürümler</span>
+                    </div>
+                    <span class="settings-summary-sub" data-i18n="updatesPanelSub">PodMedia uygulaması ve doğrulanmış konteyner sürümleri</span>
+                </div>
+                <div class="updates-summary-right">
+                    <span class="badge off" id="updates-summary-badge">✓ Güncel</span>
+                    <span class="settings-chevron">▾</span>
+                </div>
+            </summary>
+            <div class="settings-body">
+                <div id="app-update-box">
+                    <div class="settings-group-title" data-i18n="updGroupApp">PodMedia Uygulaması</div>
+                    <div class="app-update-card">
+                        <div class="app-update-info">
+                            <span class="svc-ver-text" id="app-update-current">v1.0.0</span>
+                            <span class="eco-sub" id="app-update-status"></span>
+                        </div>
+                        <div class="ver-mgmt-actions">
+                            <button type="button" class="btn btn-sm btn-primary" id="btn-update-app" onclick="PodMediaV1.updatePodMediaApp()" style="display: none;" data-i18n="updateAppBtn">↑ PodMedia'yı Güncelle</button>
+                            <a id="link-app-release" href="#" target="_blank" class="btn btn-sm btn-primary" style="display: none;" data-i18n="downloadReleaseBtn">Sürümü İndir ↗</a>
+                            <button type="button" class="btn btn-sm" id="btn-check-all-updates" onclick="PodMediaV1.checkAllUpdatesNow()" data-i18n="checkAllUpdatesBtn">Güncellemeleri Kontrol Et</button>
+                        </div>
+                    </div>
+                    <div class="eco-sub" id="app-update-notes" style="display: none;"></div>
+                </div>
+
+                <div>
+                    <div class="settings-group-title" data-i18n="updGroupContainers">Konteyner Sürümleri</div>
+                    <div class="ver-mgmt-bar">
+                        <span class="eco-sub" id="verified-catalog-meta"></span>
+                        <button type="button" class="btn btn-sm btn-primary" id="btn-update-all-containers" onclick="PodMediaV1.updateAllAvailableImages()" style="display: none;" data-i18n="updateAllContainersBtn">↑ Tümünü Güncelle</button>
+                    </div>
+                    <div class="ver-mgmt-list" id="updates-versions-list"></div>
+                </div>
+            </div>
+        </details>
+
         <!-- Expert / Advanced Application & Service Settings (Collapsed by Default) -->
         <details class="panel-box settings-accordion" id="admin-settings-panel" ontoggle="if (this.open) loadSettings();">
             <summary>
@@ -721,13 +764,6 @@
                     </div>
                 </div>
 
-                <div class="settings-group-title" data-i18n="setGroupVersions">Servis Sürümleri &amp; Güncelleme</div>
-                <div class="ver-mgmt-bar">
-                    <button type="button" class="btn btn-sm" id="btn-check-verified-updates" onclick="PodMediaV1.checkVerifiedUpdatesNow()" data-i18n="checkVerifiedBtn">Doğrulanmış Sürümleri Kontrol Et</button>
-                    <span class="eco-sub" id="verified-catalog-meta"></span>
-                </div>
-                <div class="ver-mgmt-list" id="settings-versions-list"></div>
-
                 <div class="settings-footer">
                     <button type="button" class="btn" id="btn-reset-settings" onclick="resetSettingsToDefaults()" data-i18n="resetSettingsBtn">↺ Varsayılanlara Sıfırla</button>
                     <div class="settings-actions">
@@ -743,7 +779,7 @@
     <footer class="app-footer">
         <div class="app-footer-left">
             <span>PodMedia</span>
-            <span class="app-footer-pill">v1.0</span>
+            <span class="app-footer-pill" id="app-footer-ver">v1.0.0</span>
             <span class="app-footer-pill" id="footer-server-pill">Plex</span>
             <span class="app-footer-pill" id="footer-runtime-pill">Podman</span>
         </div>
@@ -888,8 +924,15 @@
                 setGroupNetwork: 'Plex, Trakt & Ağ',
                 setGroupMusic: 'Müzik & Slskd',
                 setGroupSystem: 'Sistem & Modüller',
-                setGroupVersions: 'Servis Sürümleri & Güncelleme',
-                checkVerifiedBtn: 'Doğrulanmış Sürümleri Kontrol Et',
+                updatesPanelTitle: 'Güncellemeler & Sürümler',
+                updatesPanelSub: 'PodMedia uygulaması ve doğrulanmış konteyner sürümleri',
+                updGroupApp: 'PodMedia Uygulaması',
+                updGroupContainers: 'Konteyner Sürümleri',
+                updateAppBtn: "↑ PodMedia'yı Güncelle",
+                downloadReleaseBtn: 'Sürümü İndir ↗',
+                checkAllUpdatesBtn: 'Güncellemeleri Kontrol Et',
+                updateAllContainersBtn: '↑ Tümünü Güncelle',
+                restartingApp: 'PodMedia yeniden başlatılıyor, sayfa otomatik yenilenecek...',
                 lblSubtitleLangs: 'Altyazı Dilleri (Bazarr • ISO Kodu)',
                 lblBazarrSubdlKey: 'SubDL API Anahtarı (Opsiyonel)',
                 lblBazarrOsUser: 'OpenSubtitles.com Kullanıcı (Opsiyonel)',
@@ -1103,8 +1146,15 @@
                 setGroupNetwork: 'Plex, Trakt & Network',
                 setGroupMusic: 'Music & Slskd',
                 setGroupSystem: 'System & Modules',
-                setGroupVersions: 'Service Versions & Updates',
-                checkVerifiedBtn: 'Check Verified Updates',
+                updatesPanelTitle: 'Updates & Versions',
+                updatesPanelSub: 'PodMedia application and verified container releases',
+                updGroupApp: 'PodMedia Application',
+                updGroupContainers: 'Container Versions',
+                updateAppBtn: '↑ Update PodMedia',
+                downloadReleaseBtn: 'Download Release ↗',
+                checkAllUpdatesBtn: 'Check for Updates',
+                updateAllContainersBtn: '↑ Update All',
+                restartingApp: 'Restarting PodMedia, reloading page automatically...',
                 lblSubtitleLangs: 'Subtitle Languages (Bazarr • ISO Code)',
                 lblBazarrSubdlKey: 'SubDL API Key (Optional)',
                 lblBazarrOsUser: 'OpenSubtitles.com Username (Optional)',
@@ -1302,8 +1352,9 @@
             if (tab) tab.classList.add('active');
             if (viewName === 'admin') {
                 loadSettings();
-                if (window.PodMediaV1 && typeof window.PodMediaV1.fetchImageStatus === 'function') {
-                    window.PodMediaV1.fetchImageStatus();
+                if (window.PodMediaV1) {
+                    if (typeof window.PodMediaV1.fetchImageStatus === 'function') window.PodMediaV1.fetchImageStatus();
+                    if (typeof window.PodMediaV1.fetchAppUpdateStatus === 'function') window.PodMediaV1.fetchAppUpdateStatus();
                 }
             }
         }
@@ -1354,6 +1405,7 @@
             if (window.PodMediaV1) {
                 if (typeof window.PodMediaV1.syncWizardDependencies === 'function') window.PodMediaV1.syncWizardDependencies();
                 if (typeof window.PodMediaV1.renderImageBadges === 'function') window.PodMediaV1.renderImageBadges();
+                if (typeof window.PodMediaV1.renderAppUpdateUI === 'function') window.PodMediaV1.renderAppUpdateUI();
             }
         }
 
@@ -1414,6 +1466,13 @@
 
         function updateUI(data) {
             isSystemBusy = !!data.is_busy;
+            if (data.app_version) {
+                const vStr = `v${data.app_version}`;
+                const hv = document.getElementById('app-header-ver');
+                const fv = document.getElementById('app-footer-ver');
+                if (hv) hv.innerText = vStr;
+                if (fv) fv.innerText = vStr;
+            }
             const containers = data.containers || {};
             const groups = data.groups || {};
             const isTraktReady = !!data.trakt_configured;
@@ -1697,14 +1756,42 @@
             if (eventSource) eventSource.close();
             eventSource = new EventSource(`/api/stream?action=${action}&target=${target}`);
             let stepCount = 0;
+            let awaitingRestart = false;
+
+            function pollUntilRestarted() {
+                let tries = 0;
+                const iv = setInterval(async () => {
+                    tries++;
+                    try {
+                        const r = await fetch('/api/ping', { cache: 'no-store' });
+                        if (r.ok) {
+                            clearInterval(iv);
+                            window.location.reload();
+                            return;
+                        }
+                    } catch (e) {}
+                    if (tries > 40) clearInterval(iv);
+                }, 800);
+            }
 
             eventSource.onmessage = function(event) {
+                if (event.data === 'PODMEDIA_SELF_RESTART') {
+                    awaitingRestart = true;
+                    progressFill.style.width = '95%';
+                    terminal.innerText += `↻ ${t('restartingApp')}\n`;
+                    terminal.scrollTop = terminal.scrollHeight;
+                    return;
+                }
                 if (event.data === '[DONE]') {
                     eventSource.close();
                     progressFill.style.width = '100%';
                     progressFill.style.backgroundColor = 'var(--green)';
-                    title.innerText = '✓ OK';
+                    title.innerText = awaitingRestart ? '↻ ...' : '✓ OK';
                     terminal.scrollTop = terminal.scrollHeight;
+                    if (awaitingRestart) {
+                        pollUntilRestarted();
+                        return;
+                    }
                     setTimeout(() => {
                         modal.style.display = 'none';
                         fetchStatus();
@@ -1723,6 +1810,10 @@
 
             eventSource.onerror = function() {
                 eventSource.close();
+                if (awaitingRestart) {
+                    pollUntilRestarted();
+                    return;
+                }
                 setTimeout(() => { modal.style.display = 'none'; fetchStatus(); fetchHubSummary(true); }, 1200);
             };
         }
@@ -2468,6 +2559,6 @@
         </div>
     </div>
 
-    <script src="/web/v1_extensions.js?v=1.2.3"></script>
+    <script src="/web/v1_extensions.js?v=1.2.4"></script>
 </body>
 </html>

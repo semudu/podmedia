@@ -1146,6 +1146,43 @@ input:checked + .slider:before { transform: translateX(20px); }
     flex-shrink: 0;
 }
 
+.updates-summary-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+}
+
+.app-update-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+}
+
+.app-update-info {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+
+#app-update-notes {
+    margin-top: 8px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    white-space: pre-wrap;
+    line-height: 1.45;
+}
+
 /* Mobile Polish */
 @media (max-width: 880px) {
     .app-header { position: static; margin-bottom: 16px; }

@@ -10,6 +10,7 @@
     let cachedFeatures = null;
     let cachedImages = null;
     let cachedCatalogMeta = null;
+    let cachedAppUpdate = null;
     let cachedTraktConfigured = false;
     let loadedMediaServer = 'plex';
     let loadedTraktAvailable = false;
@@ -57,31 +58,69 @@
         return true;
     }
 
-    function renderSettingsVersionsList() {
-        const listEl = el('settings-versions-list');
-        const metaEl = el('verified-catalog-meta');
-        const images = cachedImages;
-        if (!listEl) return;
-
+    function updateCombinedUpdateBadges() {
+        const images = cachedImages || {};
         const tr = isTr();
+        const containerAvail = Object.keys(images).filter(s => images[s] && images[s].update_available && isServiceEnabledInUI(s)).length;
+        const appAvail = (cachedAppUpdate && cachedAppUpdate.update_available) ? 1 : 0;
+        const totalAvail = containerAvail + appAvail;
+
+        const topBtn = el('admin-updates-btn');
+        if (topBtn) {
+            if (totalAvail > 0) {
+                topBtn.style.display = 'inline-flex';
+                topBtn.innerText = tr
+                    ? `↑ ${totalAvail} Güncelleme`
+                    : `↑ ${totalAvail} Update${totalAvail > 1 ? 's' : ''}`;
+            } else {
+                topBtn.style.display = 'none';
+            }
+        }
+
+        const sumBadge = el('updates-summary-badge');
+        if (sumBadge) {
+            if (totalAvail > 0) {
+                sumBadge.className = 'badge on';
+                sumBadge.innerText = tr
+                    ? `↑ ${totalAvail} Güncelleme`
+                    : `↑ ${totalAvail} Update${totalAvail > 1 ? 's' : ''}`;
+            } else {
+                sumBadge.className = 'badge off';
+                sumBadge.innerText = tr ? '✓ Güncel' : '✓ Up to Date';
+            }
+        }
+    }
+
+    function renderUpdatesVersionsList() {
+        const listEl = el('updates-versions-list');
+        const metaEl = el('verified-catalog-meta');
+        const updAllBtn = el('btn-update-all-containers');
+        const images = cachedImages;
+        const tr = isTr();
+        const availCount = images
+            ? Object.keys(images).filter(s => images[s] && images[s].update_available && isServiceEnabledInUI(s)).length
+            : 0;
+
         if (metaEl) {
-            const availCount = images
-                ? Object.keys(images).filter(s => images[s] && images[s].update_available && isServiceEnabledInUI(s)).length
-                : 0;
             const datePart = (cachedCatalogMeta && cachedCatalogMeta.updated_at) ? ` · ${cachedCatalogMeta.updated_at}` : '';
             if (availCount > 0) {
                 metaEl.innerText = tr
-                    ? `${availCount} doğrulanmış güncelleme mevcut${datePart}`
-                    : `${availCount} verified update(s) available${datePart}`;
+                    ? `${availCount} doğrulanmış konteyner güncellemesi mevcut${datePart}`
+                    : `${availCount} verified container update(s) available${datePart}`;
                 metaEl.style.color = 'var(--accent)';
             } else {
                 metaEl.innerText = tr
-                    ? `✓ Tüm etkin servisler güncel${datePart}`
-                    : `✓ All active services up to date${datePart}`;
+                    ? `✓ Tüm etkin konteynerler güncel${datePart}`
+                    : `✓ All active containers up to date${datePart}`;
                 metaEl.style.color = '';
             }
         }
 
+        if (updAllBtn) {
+            updAllBtn.style.display = availCount > 0 ? 'inline-flex' : 'none';
+        }
+
+        if (!listEl) return;
         if (!images) {
             listEl.innerHTML = '';
             return;
@@ -159,7 +198,6 @@
         const images = cachedImages;
         if (!images) return;
         const tr = isTr();
-        let availCount = 0;
 
         Object.keys(images).forEach(svc => {
             const dot = el('dot-app-' + svc);
@@ -169,14 +207,8 @@
 
             const info = images[svc] || {};
             const hasUpd = !!info.update_available;
-            if (hasUpd && isServiceEnabledInUI(svc)) {
-                availCount++;
-            }
-
-            const curTag = info.running_tag || info.active_tag || info.pinned_tag || '';
-            const verTag = info.verified_tag || '';
             let wrap = right.querySelector('.svc-ver-wrap');
-            if (!curTag && !hasUpd) {
+            if (!hasUpd) {
                 if (wrap) wrap.remove();
                 return;
             }
@@ -187,40 +219,90 @@
             }
             wrap.innerHTML = '';
 
-            if (curTag) {
-                const verText = document.createElement('span');
-                verText.className = 'svc-ver-text';
-                verText.title = `${info.repo || ''}:${curTag}`;
-                verText.innerText = shortTagLabel(curTag);
-                wrap.appendChild(verText);
-            }
-
-            if (hasUpd) {
-                const upBtn = document.createElement('button');
-                upBtn.type = 'button';
-                upBtn.className = 'btn btn-sm btn-ver btn-ver-update';
-                upBtn.innerText = tr ? '↑ Güncelle' : '↑ Update';
-                upBtn.title = tr
-                    ? `Yeni doğrulanmış sürüm: ${curTag} → ${verTag}`
-                    : `New verified release: ${curTag} → ${verTag}`;
-                upBtn.onclick = () => updateServiceImage(svc);
-                wrap.appendChild(upBtn);
-            }
+            const curTag = info.running_tag || info.active_tag || info.pinned_tag || '';
+            const verTag = info.verified_tag || '';
+            const upBtn = document.createElement('button');
+            upBtn.type = 'button';
+            upBtn.className = 'btn btn-sm btn-ver btn-ver-update';
+            upBtn.innerText = tr ? '↑ Güncelle' : '↑ Update';
+            upBtn.title = tr
+                ? `Yeni doğrulanmış sürüm: ${curTag} → ${verTag}`
+                : `New verified release: ${curTag} → ${verTag}`;
+            upBtn.onclick = () => updateServiceImage(svc);
+            wrap.appendChild(upBtn);
         });
 
-        const topBtn = el('admin-updates-btn');
-        if (topBtn) {
-            if (availCount > 0) {
-                topBtn.style.display = 'inline-flex';
-                topBtn.innerText = tr
-                    ? `↑ ${availCount} Güncelleme`
-                    : `↑ ${availCount} Update${availCount > 1 ? 's' : ''}`;
+        updateCombinedUpdateBadges();
+        renderUpdatesVersionsList();
+    }
+
+    function renderAppUpdateUI() {
+        const d = cachedAppUpdate;
+        const tr = isTr();
+        const curEl = el('app-update-current');
+        const stEl = el('app-update-status');
+        const notesEl = el('app-update-notes');
+        const updBtn = el('btn-update-app');
+        const relLink = el('link-app-release');
+
+        if (!d) {
+            updateCombinedUpdateBadges();
+            return;
+        }
+
+        const commitSuffix = d.local_commit ? ` (${d.local_commit})` : '';
+        if (curEl) curEl.innerText = `v${d.current_version || '1.0.0'}${commitSuffix}`;
+
+        if (stEl) {
+            if (d.update_available) {
+                const detail = d.commits_behind > 0 && d.latest_version === d.current_version
+                    ? (tr ? `${d.commits_behind} yeni güncelleme hazır` : `${d.commits_behind} new update(s) ready`)
+                    : (tr ? `Yeni sürüm hazır: v${d.latest_version}` : `New version ready: v${d.latest_version}`);
+                stEl.innerText = `↑ ${detail}`;
+                stEl.style.color = 'var(--accent)';
+            } else if (d.error) {
+                stEl.innerText = tr ? 'Çevrimdışı (son kontrol başarısız)' : 'Offline (update check skipped)';
+                stEl.style.color = '';
             } else {
-                topBtn.style.display = 'none';
+                stEl.innerText = tr ? '✓ Uygulama güncel' : '✓ App up to date';
+                stEl.style.color = '';
             }
         }
 
-        renderSettingsVersionsList();
+        if (updBtn) {
+            updBtn.style.display = (d.update_available && d.can_self_update) ? 'inline-flex' : 'none';
+        }
+        if (relLink) {
+            if (d.update_available && !d.can_self_update && d.release_url) {
+                relLink.href = d.release_url;
+                relLink.style.display = 'inline-flex';
+            } else {
+                relLink.style.display = 'none';
+            }
+        }
+        if (notesEl) {
+            if (d.update_available && d.release_notes) {
+                notesEl.innerText = d.release_notes;
+                notesEl.style.display = 'block';
+            } else {
+                notesEl.style.display = 'none';
+            }
+        }
+
+        updateCombinedUpdateBadges();
+    }
+
+    async function fetchAppUpdateStatus(opts) {
+        const force = !!(opts && opts.force);
+        const url = '/api/app/update/status' + (force ? '?force=1' : '');
+        try {
+            const res = await fetch(url);
+            const data = await res.json();
+            if (data && data.current_version) {
+                cachedAppUpdate = data;
+                renderAppUpdateUI();
+            }
+        } catch (e) {}
     }
 
     async function fetchImageStatus(opts) {
@@ -245,46 +327,76 @@
         } catch (e) {}
     }
 
-    async function checkVerifiedUpdatesNow() {
-        const btn = el('btn-check-verified-updates');
+    async function checkAllUpdatesNow() {
+        const btn = el('btn-check-all-updates');
         const tr = isTr();
         if (btn) {
             btn.disabled = true;
             btn.innerText = tr ? 'Kontrol ediliyor...' : 'Checking...';
         }
         try {
-            await fetchImageStatus({ checkRemote: true, force: true });
+            await Promise.all([
+                fetchAppUpdateStatus({ force: true }),
+                fetchImageStatus({ checkRemote: true, force: true }),
+            ]);
             const avail = (cachedCatalogMeta && cachedCatalogMeta.available_updates) || [];
-            const enabledAvail = avail.filter(isServiceEnabledInUI);
+            const enabledAvail = avail.filter(isServiceEnabledInUI).length;
+            const appUpd = (cachedAppUpdate && cachedAppUpdate.update_available) ? 1 : 0;
+            const totalFound = enabledAvail + appUpd;
             if (btn) {
-                btn.innerText = enabledAvail.length > 0
-                    ? (tr ? `↑ ${enabledAvail.length} güncelleme bulundu` : `↑ ${enabledAvail.length} update(s) found`)
-                    : (tr ? '✓ Güncel' : '✓ Up to Date');
+                btn.innerText = totalFound > 0
+                    ? (tr ? `↑ ${totalFound} güncelleme bulundu` : `↑ ${totalFound} update(s) found`)
+                    : (tr ? '✓ Her şey güncel' : '✓ Everything Up to Date');
             }
         } finally {
             setTimeout(() => {
                 if (btn) {
                     btn.disabled = false;
-                    btn.innerText = isTr() ? 'Doğrulanmış Sürümleri Kontrol Et' : 'Check Verified Updates';
+                    btn.innerText = isTr() ? 'Güncellemeleri Kontrol Et' : 'Check for Updates';
                 }
             }, 3500);
         }
+    }
+
+    function updatePodMediaApp() {
+        const d = cachedAppUpdate || {};
+        const targetVer = d.latest_version || '';
+        const msg = isTr()
+            ? `PodMedia uygulamasını${targetVer ? ' (v' + targetVer + ')' : ''} güncellemek istiyor musunuz?\n\nÇalışan medya konteynerleriniz durdurulmaz; yalnızca web kontrol paneli kısa süreli yeniden başlatılır.`
+            : `Update PodMedia${targetVer ? ' (to v' + targetVer + ')' : ''}?\n\nRunning media containers stay untouched; only the web dashboard briefly restarts.`;
+        if (!confirm(msg)) return;
+        if (typeof triggerAction === 'function') triggerAction('update-app', '');
+    }
+
+    function openUpdatesPanel() {
+        if (typeof switchView === 'function') switchView('admin');
+        const panel = el('admin-updates-panel');
+        if (panel) {
+            panel.open = true;
+            setTimeout(() => panel.scrollIntoView({ behavior: 'smooth', block: 'start' }), 40);
+        }
+        refreshUpdatesPanel();
+    }
+
+    function refreshUpdatesPanel() {
+        fetchAppUpdateStatus();
+        fetchImageStatus();
     }
 
     function updateServiceImage(svc) {
         const info = (cachedImages && cachedImages[svc]) || {};
         const targetVer = info.verified_tag || info.pinned_tag || '';
         const msg = isTr()
-            ? `'${svc.toUpperCase()}' servisini PodMedia tarafından test edilip doğrulanmış '${targetVer}' sürümüne güncellemek istiyor musunuz?\n\nDiğer servislere dokunulmaz. Sorun olursa Gelişmiş Ayarlar'dan tek tıkla önceki sürüme dönebilirsiniz.`
-            : `Update '${svc.toUpperCase()}' to PodMedia's tested & verified '${targetVer}' release?\n\nOther services stay untouched. Rollback stays available under Advanced Settings.`;
+            ? `'${svc.toUpperCase()}' servisini PodMedia tarafından test edilip doğrulanmış '${targetVer}' sürümüne güncellemek istiyor musunuz?\n\nDiğer servislere dokunulmaz. Sorun olursa Güncellemeler bölümünden tek tıkla önceki sürüme dönebilirsiniz.`
+            : `Update '${svc.toUpperCase()}' to PodMedia's tested & verified '${targetVer}' release?\n\nOther services stay untouched. Rollback remains available under Updates.`;
         if (!confirm(msg)) return;
         if (typeof triggerAction === 'function') triggerAction('update-image', svc);
     }
 
     function updateAllAvailableImages() {
         const msg = isTr()
-            ? `Doğrulanmış güncellemesi bulunan tüm aktif servisleri yeni kararlı sürümlere güncellemek istiyor musunuz?\n\nGerekirse her servis için tekil geri alma seçeneği Gelişmiş Ayarlar'da korunur.`
-            : `Update all enabled services with pending verified releases?\n\nPer-service rollback remains available inside Advanced Settings.`;
+            ? `Doğrulanmış güncellemesi bulunan tüm aktif servisleri yeni kararlı sürümlere güncellemek istiyor musunuz?\n\nGerekirse her servis için tekil geri alma seçeneği Güncellemeler bölümünde korunur.`
+            : `Update all enabled services with pending verified releases?\n\nPer-service rollback remains available inside the Updates section.`;
         if (!confirm(msg)) return;
         if (typeof triggerAction === 'function') triggerAction('update-all-images', '');
     }
@@ -488,10 +600,12 @@
                 openWizard();
             }
             fetchImageStatus();
+            fetchAppUpdateStatus();
         } else if (cachedImages) {
             renderImageBadges();
         } else if (el('view-admin')?.classList.contains('active')) {
             fetchImageStatus();
+            fetchAppUpdateStatus();
         }
     }
 
@@ -799,7 +913,12 @@
         startWizardRuntime,
         fetchImageStatus,
         renderImageBadges,
-        checkVerifiedUpdatesNow,
+        fetchAppUpdateStatus,
+        renderAppUpdateUI,
+        checkAllUpdatesNow,
+        updatePodMediaApp,
+        openUpdatesPanel,
+        refreshUpdatesPanel,
         updateServiceImage,
         updateAllAvailableImages,
         rollbackServiceImage,

@@ -42,6 +42,7 @@ try {
         --add-data "app\web;app\web" `
         --add-data "build\staging_services;services" `
         --add-data "config.properties.example;." `
+        --add-data "VERSION;." `
         --add-data "versions.json;." `
         --hidden-import "pystray._win32" `
         --hidden-import "providers.plex_provider" `

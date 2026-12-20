@@ -1370,7 +1370,34 @@ class TestPodMediaV1Core(unittest.TestCase):
             "enable_music": False,
             "enabled_modes": ["video"],
         }
-        with mock.patch.object(tray, "_detect_tray_lang", return_value="tr"), \
+
+        class _StubMenuItem:
+            def __init__(self, text, action=None, **kwargs):
+                self._text = text
+                self.action = action
+                self.kwargs = kwargs
+
+            @property
+            def text(self):
+                return self._text(self) if callable(self._text) else self._text
+
+        class _StubMenu:
+            SEPARATOR = object()
+
+            def __init__(self, *items):
+                self.items = items
+
+        class _StubPystray:
+            Menu = _StubMenu
+            MenuItem = _StubMenuItem
+
+        pystray_ctx = (
+            mock.patch.object(tray, "pystray", _StubPystray)
+            if tray.pystray is None
+            else mock.patch.object(tray, "pystray", tray.pystray)
+        )
+        with pystray_ctx, \
+             mock.patch.object(tray, "_detect_tray_lang", return_value="tr"), \
              mock.patch.object(tray.features, "get_features", return_value=en_feats), \
              mock.patch.object(tray.podman_manager, "is_plextraktsync_configured", return_value=False):
             tray_app = tray.PodMediaTrayApp(3000)
@@ -1398,6 +1425,96 @@ class TestPodMediaV1Core(unittest.TestCase):
             texts_en_again = [getattr(item, "text", "") for item in menu.items]
             self.assertIn("Video & Cinema", texts_en_again)
             self.assertIn("Quit PodMedia", texts_en_again)
+
+    def test_app_updater_version_check_and_git_update(self):
+        import io
+        import json
+        import types
+        import app_updater
+
+        self.assertTrue(os.path.isfile(os.path.join(PROJECT_ROOT, "VERSION")))
+        self.assertEqual(app_updater.parse_semver("v1.2.3"), (1, 2, 3))
+        self.assertTrue(app_updater.is_newer_version("1.1.0", "1.0.0"))
+        self.assertFalse(app_updater.is_newer_version("1.0.0", "1.0.0"))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            orig_root = app_updater.PROJECT_ROOT
+            orig_cfg = app_updater.CONFIG_FILE
+            orig_vf = app_updater.VERSION_FILE
+            try:
+                app_updater.PROJECT_ROOT = tmpdir
+                app_updater.CONFIG_FILE = os.path.join(tmpdir, "config.properties")
+                app_updater.VERSION_FILE = os.path.join(tmpdir, "VERSION")
+                with open(app_updater.VERSION_FILE, "w", encoding="utf-8") as fp:
+                    fp.write("1.0.0\n")
+                app_updater.clear_cache()
+
+                def _mock_urlopen(req, timeout=5):
+                    url = req.full_url if hasattr(req, "full_url") else str(req)
+                    if url.endswith("/VERSION"):
+                        return io.BytesIO(b"1.2.0\n")
+                    rel_payload = {
+                        "tag_name": "v1.2.0",
+                        "html_url": "https://github.com/semudu/podmedia/releases/tag/v1.2.0",
+                        "published_at": "2026-12-20T09:00:00Z",
+                        "body": "Updates section & CI fixes",
+                    }
+                    return io.BytesIO(json.dumps(rel_payload).encode("utf-8"))
+
+                with mock.patch.object(app_updater, "detect_install_mode", return_value="git"), \
+                     mock.patch.object(app_updater, "get_local_commit", return_value="abc1234"), \
+                     mock.patch.object(app_updater.urllib.request, "urlopen", side_effect=_mock_urlopen):
+                    res = app_updater.check_app_update(force=True)
+
+                self.assertEqual(res["current_version"], "1.0.0")
+                self.assertEqual(res["latest_version"], "1.2.0")
+                self.assertTrue(res["update_available"])
+                self.assertTrue(res["can_self_update"])
+                self.assertEqual(res["install_mode"], "git")
+                self.assertEqual(res["release_notes"], "Updates section & CI fixes")
+
+                # Offline resilience without raising
+                app_updater.clear_cache()
+                with mock.patch.object(app_updater, "detect_install_mode", return_value="archive"), \
+                     mock.patch.object(app_updater.urllib.request, "urlopen", side_effect=OSError("offline")):
+                    off = app_updater.check_app_update(force=True)
+                self.assertFalse(off["update_available"])
+                self.assertTrue(bool(off["error"]))
+
+                # Dirty working tree protection blocks overwriting uncommitted tracked files
+                with mock.patch.object(app_updater, "detect_install_mode", return_value="git"), \
+                     mock.patch.object(
+                         app_updater.subprocess,
+                         "run",
+                         return_value=types.SimpleNamespace(returncode=0, stdout=" M app/app.py\n", stderr=""),
+                     ):
+                    dirty_res = app_updater.apply_app_update()
+                self.assertEqual(dirty_res["status"], "error")
+                self.assertFalse(dirty_res["restarting"])
+
+                # Clean git fast-forward pull emits SELF_RESTART_MARKER
+                def _clean_git_run(cmd, **kwargs):
+                    if cmd[:2] == ["git", "status"]:
+                        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+                    if cmd[:2] == ["git", "fetch"]:
+                        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+                    if cmd[:2] == ["git", "pull"]:
+                        with open(app_updater.VERSION_FILE, "w", encoding="utf-8") as fp:
+                            fp.write("1.2.0\n")
+                        return types.SimpleNamespace(returncode=0, stdout="Updating abc1234..def5678\n", stderr="")
+                    return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+                with mock.patch.object(app_updater, "detect_install_mode", return_value="git"), \
+                     mock.patch.object(app_updater.subprocess, "run", side_effect=_clean_git_run):
+                    ok_res = app_updater.apply_app_update()
+                self.assertEqual(ok_res["status"], "ok")
+                self.assertTrue(ok_res["restarting"])
+                self.assertEqual(ok_res["version"], "1.2.0")
+            finally:
+                app_updater.clear_cache()
+                app_updater.PROJECT_ROOT = orig_root
+                app_updater.CONFIG_FILE = orig_cfg
+                app_updater.VERSION_FILE = orig_vf
 
     def test_brand_logo_assets_present(self):
         assets = [
@@ -1439,6 +1556,8 @@ class TestPodMediaV1Core(unittest.TestCase):
 
     def test_agent_seo_and_compliance_assets_present(self):
         required = [
+            "VERSION",
+            "versions.json",
             "llms.txt",
             "AGENTS.md",
             "PRIVACY.md",
