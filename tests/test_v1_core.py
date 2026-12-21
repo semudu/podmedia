@@ -33,7 +33,7 @@ class TestPodMediaV1Core(unittest.TestCase):
             "port", "minimum_score", "minimum_score_movie", "days_to_upgrade_subs",
             "upgrade_frequency", "wanted_search_frequency", "wanted_search_frequency_movie",
             "max_offset_seconds", "quality_max_offset_seconds", "subsync_threshold",
-            "subsync_movie_threshold", "concurrent_syncs",
+            "subsync_movie_threshold", "concurrent_syncs", "concurrent_jobs",
             "default_score", "gemini_batch_size", "openai_batch_size",
         }
         float_keys = {"quality_max_framerate_deviation", "quality_min_score"}
@@ -420,6 +420,7 @@ class TestPodMediaV1Core(unittest.TestCase):
                     "settings": {"general": {"use_radarr": False, "use_sonarr": False, "enabled_providers": []}, "radarr": {}, "sonarr": {}},
                     "profiles": [],
                     "tasks": [],
+                    "provider_resets": [],
                 }
 
                 def fake_http(url, method="GET", headers=None, payload=None, timeout=10, opener=None):
@@ -435,6 +436,9 @@ class TestPodMediaV1Core(unittest.TestCase):
 
                 def fake_urlopen(req, timeout=8):
                     full_url = req.full_url if hasattr(req, "full_url") else str(req)
+                    if "/api/providers?action=reset" in full_url and req.get_method() == "POST":
+                        baz_state["provider_resets"].append(full_url)
+                        return _DummyResp()
                     if "/api/system/tasks" in full_url:
                         baz_state["tasks"].append(full_url)
                         return _DummyResp()
@@ -454,6 +458,12 @@ class TestPodMediaV1Core(unittest.TestCase):
                      mock.patch.object(bazarr_archive, "sync_archive_tags_in_arr", return_value={}):
                     res1 = bootstrapper._bootstrap_bazarr(wait_seconds=10)
                     res2 = bootstrapper._bootstrap_bazarr(wait_seconds=10)
+                    tasks_after_res2 = len(baz_state["tasks"])
+                    resets_after_res2 = len(baz_state["provider_resets"])
+                    baz_state["settings"]["general"]["enabled_providers"].append("subf2m")
+                    baz_state["settings"]["subf2m"] = {"user_agent": ""}
+                    baz_state["provider_resets"].clear()
+                    res3 = bootstrapper._bootstrap_bazarr(wait_seconds=10)
 
                 self.assertTrue(res1["online"])
                 self.assertIn("bazarr:radarr", res1["changes"])
@@ -472,8 +482,10 @@ class TestPodMediaV1Core(unittest.TestCase):
                 self.assertEqual(baz_state["profiles"][0]["name"], "PodMedia (TR/EN)")
                 gen_s = baz_state["settings"]["general"]
                 sub_s = baz_state["settings"]["subsync"]
-                self.assertEqual(gen_s["minimum_score"], 70)
-                self.assertEqual(gen_s["minimum_score_movie"], 60)
+                self.assertEqual(gen_s["minimum_score"], 85)
+                self.assertEqual(gen_s["minimum_score_movie"], 72)
+                self.assertFalse(gen_s["upgrade_subs"])
+                self.assertFalse(gen_s["upgrade_manual"])
                 self.assertEqual(gen_s["days_to_upgrade_subs"], 14)
                 self.assertTrue(gen_s["ignore_pgs_subs"])
                 self.assertTrue(gen_s["ignore_vobsub_subs"])
@@ -491,9 +503,15 @@ class TestPodMediaV1Core(unittest.TestCase):
                 self.assertEqual(sub_s["subsync_threshold"], 96)
                 self.assertEqual(sub_s["subsync_movie_threshold"], 96)
                 self.assertIn("embeddedsubtitles", sub_s["checker"]["blacklisted_providers"])
-                self.assertEqual(len(baz_state["tasks"]), 3)
+                self.assertEqual(tasks_after_res2, 3)
+                self.assertEqual(len(baz_state["tasks"]), 6)
+                self.assertEqual(resets_after_res2, 1)
                 self.assertTrue(res2["online"])
                 self.assertEqual(res2["changes"], [])
+                self.assertNotIn("subf2m", bootstrapper.DEFAULT_FREE_BAZARR_PROVIDERS)
+                self.assertIn("bazarr:providers", res3["changes"])
+                self.assertNotIn("subf2m", baz_state["settings"]["general"]["enabled_providers"])
+                self.assertEqual(len(baz_state["provider_resets"]), 1)
             finally:
                 bootstrapper.PROJECT_ROOT = orig_b_root
                 bootstrapper.CONFIG_FILE = orig_b_cfg
@@ -1731,7 +1749,10 @@ class TestPodMediaV1Core(unittest.TestCase):
                 self.assertTrue(radarr_online_state["ok"])
                 self.assertEqual(run_cmds[-1][1], True)  # Bazarr restored to stub mount
                 for expected_job in all_bazarr_jobs:
-                    self.assertIn(expected_job, triggered_tasks)
+                    if expected_job == "upgrade_subtitles":
+                        self.assertNotIn(expected_job, triggered_tasks)
+                    else:
+                        self.assertIn(expected_job, triggered_tasks)
                 self.assertGreaterEqual(job_polls["count"], 3)
                 self.assertIn("ffsubsync senkronizasyon", logs)
                 self.assertIn("Arşiv bakımı tamamlandı", logs)
@@ -2295,10 +2316,11 @@ class TestPodMediaV1Core(unittest.TestCase):
                     'id="set-bazarr-translator-mode"',
                     'id="set-bazarr-translator-source"',
                     'id="set-bazarr-gemini-key"',
+                    'id="set-bazarr-gemini-tier"',
                     'id="set-bazarr-openai-url"',
                     'id="wiz-bz-translator"',
                     'v1_extensions.css?v=1.2.6',
-                    'v1_extensions.js?v=1.3.4',
+                    'v1_extensions.js?v=1.3.5',
                 ):
                     self.assertIn(marker, html)
             finally:
@@ -3374,12 +3396,13 @@ class TestPodMediaV1Core(unittest.TestCase):
                     self.assertTrue(tr["translate_fallback_enabled"])
                     self.assertEqual(tr["translator_type"], "google_translate")
                     self.assertEqual(tr["translate_fallback_source_language"], "en")
-                    self.assertEqual(tr["default_score"], 50)
+                    self.assertEqual(tr["default_score"], 70)
+                    self.assertEqual(baz_state["settings"]["general"]["concurrent_jobs"], 4)
                     self.assertIn("subtitlecat", baz_state["settings"]["general"]["enabled_providers"])
 
                     # Case B: Gemini removes low-quality subtitlecat, auto-migrates retired 2.5-flash -> evergreen, & writes multi-key array
                     self.assertEqual(bootstrapper.DEFAULT_GEMINI_MODEL, "gemini-flash-lite-latest")
-                    _write_baz_cfg({"translator_mode": "gemini", "gemini_api_key": "k1, k2", "gemini_model": "gemini-2.5-flash"})
+                    _write_baz_cfg({"translator_mode": "gemini", "gemini_api_key": "k1, k2", "gemini_model": "gemini-2.5-flash", "gemini_tier": "free"})
                     res_b1 = bootstrapper._bootstrap_bazarr(wait_seconds=10, force_sync=True)
                     res_b2 = bootstrapper._bootstrap_bazarr(wait_seconds=10, force_sync=True)
                     self.assertIn("bazarr:translator_gemini", res_b1["changes"])
@@ -3389,13 +3412,30 @@ class TestPodMediaV1Core(unittest.TestCase):
                     self.assertEqual(tr["translator_type"], "gemini")
                     self.assertEqual(tr["gemini_keys"], ["k1", "k2"])
                     self.assertEqual(tr["gemini_model"], "gemini-flash-lite-latest")
-                    self.assertEqual(tr["gemini_batch_size"], 100)
+                    self.assertEqual(tr["gemini_batch_size"], 250)
+                    self.assertEqual(tr["default_score"], 90)
+                    self.assertEqual(baz_state["settings"]["general"]["concurrent_jobs"], 1)
                     self.assertNotIn("subtitlecat", baz_state["settings"]["general"]["enabled_providers"])
 
+                    # Verify Gemini tier + multi-key scaling matrix
+                    self.assertEqual(bootstrapper.get_gemini_rate_profile("free", 1), {"tier": "free", "key_count": 1, "concurrent_jobs": 1, "max_batch": 5, "pace_seconds": 15.0, "sequential": True})
+                    self.assertEqual(bootstrapper.get_gemini_rate_profile("free", 2), {"tier": "free", "key_count": 2, "concurrent_jobs": 1, "max_batch": 10, "pace_seconds": 8.0, "sequential": True})
+                    self.assertEqual(bootstrapper.get_gemini_rate_profile("free", 3), {"tier": "free", "key_count": 3, "concurrent_jobs": 2, "max_batch": 15, "pace_seconds": 5.0, "sequential": True})
+                    self.assertEqual(bootstrapper.get_gemini_rate_profile("paid", 1), {"tier": "paid", "key_count": 1, "concurrent_jobs": 3, "max_batch": 30, "pace_seconds": 0.0, "sequential": False})
+
+                    _write_baz_cfg({"translator_mode": "gemini", "gemini_api_key": "k1, k2, k3", "gemini_tier": "free"})
+                    bootstrapper._bootstrap_bazarr(wait_seconds=10, force_sync=True)
+                    self.assertEqual(baz_state["settings"]["general"]["concurrent_jobs"], 2)
+
+                    _write_baz_cfg({"translator_mode": "gemini", "gemini_api_key": "k1", "gemini_tier": "paid"})
+                    bootstrapper._bootstrap_bazarr(wait_seconds=10, force_sync=True)
+                    self.assertEqual(baz_state["settings"]["general"]["concurrent_jobs"], 3)
+
                     # Custom active Gemini model is preserved untouched
-                    _write_baz_cfg({"translator_mode": "gemini", "gemini_api_key": "k1, k2", "gemini_model": "gemini-3.1-flash-lite"})
+                    _write_baz_cfg({"translator_mode": "gemini", "gemini_api_key": "k1, k2", "gemini_model": "gemini-3.1-flash-lite", "gemini_tier": "free"})
                     bootstrapper._bootstrap_bazarr(wait_seconds=10, force_sync=True)
                     self.assertEqual(baz_state["settings"]["translator"]["gemini_model"], "gemini-3.1-flash-lite")
+                    self.assertEqual(baz_state["settings"]["general"]["concurrent_jobs"], 1)
 
                     # Case C: OpenAI-compatible sets URL/model/key & removes subtitlecat
                     _write_baz_cfg({
@@ -3413,15 +3453,18 @@ class TestPodMediaV1Core(unittest.TestCase):
                     self.assertEqual(tr["openai_model"], "deepseek/deepseek-chat")
                     self.assertEqual(tr["openai_api_key"], "oai_tok")
                     self.assertEqual(tr["openai_batch_size"], 12)
+                    self.assertEqual(tr["default_score"], 90)
+                    self.assertEqual(baz_state["settings"]["general"]["concurrent_jobs"], 2)
                     self.assertNotIn("subtitlecat", baz_state["settings"]["general"]["enabled_providers"])
 
-                    # Case D: Disabling returns translate_fallback_enabled=False cleanly
+                    # Case D: Disabling returns translate_fallback_enabled=False cleanly & restores concurrency
                     _write_baz_cfg({"translator_mode": "off"})
                     res_d1 = bootstrapper._bootstrap_bazarr(wait_seconds=10, force_sync=True)
                     self.assertIn("bazarr:translator_off", res_d1["changes"])
                     self.assertFalse(baz_state["settings"]["translator"]["translate_fallback_enabled"])
+                    self.assertEqual(baz_state["settings"]["general"]["concurrent_jobs"], 4)
 
-                # Settings persistence, secret redaction, and blank submit key preservation
+                # Settings persistence, secret redaction, key count & tier preservation
                 with contextlib.ExitStack() as stack:
                     import threading as _th
                     stack.enter_context(mock.patch.object(settings_manager, "PLEX_ENV_PATH", os.path.join(tmpdir, "plex.env")))
@@ -3435,15 +3478,18 @@ class TestPodMediaV1Core(unittest.TestCase):
                     saved = settings_manager.save_settings({
                         "bazarr_translator_mode": "gemini",
                         "bazarr_translator_source_lang": "fr",
-                        "bazarr_gemini_api_key": "gem_secret_1",
+                        "bazarr_gemini_api_key": "gem_secret_1, gem_secret_2",
                         "bazarr_gemini_model": "gemini-2.5-flash",
+                        "bazarr_gemini_tier": "paid",
                         "bazarr_openai_api_key": "oai_secret_1",
                     })
                     got = saved["settings"]
                     self.assertEqual(got["bazarr_translator_mode"], "gemini")
                     self.assertEqual(got["bazarr_translator_source_lang"], "fr")
                     self.assertEqual(got["bazarr_gemini_model"], "gemini-flash-lite-latest")
+                    self.assertEqual(got["bazarr_gemini_tier"], "paid")
                     self.assertTrue(got["bazarr_gemini_key_set"])
+                    self.assertEqual(got["bazarr_gemini_key_count"], 2)
                     self.assertTrue(got["bazarr_openai_key_set"])
                     dumped = json.dumps(got)
                     self.assertNotIn("gem_secret_1", dumped)
@@ -3452,13 +3498,16 @@ class TestPodMediaV1Core(unittest.TestCase):
                     saved2 = settings_manager.save_settings({
                         "bazarr_translator_mode": "gemini",
                         "bazarr_gemini_api_key": "",
+                        "bazarr_gemini_tier": "free",
                     })
                     self.assertTrue(saved2["settings"]["bazarr_gemini_key_set"])
+                    self.assertEqual(saved2["settings"]["bazarr_gemini_key_count"], 2)
+                    self.assertEqual(saved2["settings"]["bazarr_gemini_tier"], "free")
                     cp_chk = configparser.ConfigParser()
                     cp_chk.read(cfg_path, encoding="utf-8")
-                    self.assertEqual(cp_chk.get("bazarr", "gemini_api_key"), "gem_secret_1")
+                    self.assertEqual(cp_chk.get("bazarr", "gemini_api_key"), "gem_secret_1, gem_secret_2")
 
-                # Archive catch-up fallback translation queueing (external + embedded + skip HTTP 415 bitmap + disabled)
+                # Archive catch-up fallback translation queueing (external + embedded + skip existing target + skip 415 bitmap + disabled)
                 trans_settings = {"translator": {"translate_fallback_enabled": False, "translate_fallback_source_language": "en"}}
                 with mock.patch.object(bazarr_archive, "_http_json", return_value=trans_settings):
                     self.assertEqual(bazarr_archive._queue_fallback_translations_in_bazarr("bkey"), [])
@@ -3470,10 +3519,16 @@ class TestPodMediaV1Core(unittest.TestCase):
                         return trans_settings
                     if "/api/movies/wanted" in url:
                         return {"data": [
+                            {"radarrId": 10, "missing_subtitles": [{"code2": "tr", "forced": False, "hi": False}]},
                             {"radarrId": 11, "missing_subtitles": [{"code2": "tr", "forced": False, "hi": False}]},
                             {"radarrId": 12, "missing_subtitles": [{"code2": "tr", "forced": False, "hi": False}]},
                             {"radarrId": 13, "missing_subtitles": [{"code2": "en", "forced": False, "hi": False}]},
                         ]}
+                    if "radarrid[]=10" in url:
+                        return {"data": [{"radarrId": 10, "subtitles": [
+                            {"code2": "en", "path": "/movies_external/M0/m0.en.srt", "forced": False, "hi": False},
+                            {"code2": "tr", "path": "/movies_external/M0/m0.tr.srt", "forced": False, "hi": False},
+                        ]}]}
                     if "radarrid[]=11" in url:
                         return {"data": [{"radarrId": 11, "subtitles": [
                             {"code2": "en", "path": "/movies_external/M1/m1.en.srt", "forced": False, "hi": False},
@@ -3521,6 +3576,65 @@ class TestPodMediaV1Core(unittest.TestCase):
                 self.assertEqual(queued_calls[0]["path"], "/movies_external/M1/m1.en.srt")
                 self.assertEqual(queued_calls[1]["action"], "translate")
                 self.assertEqual(queued_calls[1]["subtitles_id"], 901)
+
+                # Free-tier Gemini sequential pacing + immediate stop on 429 rate-limit job failure
+                _write_baz_cfg({"translator_mode": "gemini", "gemini_api_key": "g_only_1", "gemini_tier": "free"})
+                gem_settings = {
+                    "translator": {
+                        "translate_fallback_enabled": True,
+                        "translate_fallback_source_language": "en",
+                        "translator_type": "gemini",
+                        "gemini_keys": ["g_only_1"],
+                    }
+                }
+                job_rows_seq = [
+                    [],  # initial max_id before item 1
+                    [{"job_id": 101, "status": "completed", "progress_message": ""}],
+                    [{"job_id": 101, "status": "completed", "progress_message": ""}],  # before item 2
+                    [{"job_id": 102, "status": "failed", "progress_message": "Gemini translation error: All Gemini API keys are currently rate limited."}],
+                ]
+                gem_triggers = []
+                gem_sleeps = []
+
+                def _gem_http(url, headers=None, method="GET", payload=None, timeout=10):
+                    if "/api/system/settings" in url:
+                        return gem_settings
+                    if "/api/system/jobs" in url:
+                        return {"data": job_rows_seq.pop(0) if job_rows_seq else []}
+                    if "/api/movies/wanted" in url:
+                        return {"data": [
+                            {"radarrId": 31, "missing_subtitles": [{"code2": "tr", "forced": False, "hi": False}]},
+                            {"radarrId": 32, "missing_subtitles": [{"code2": "tr", "forced": False, "hi": False}]},
+                            {"radarrId": 33, "missing_subtitles": [{"code2": "tr", "forced": False, "hi": False}]},
+                        ]}
+                    if "radarrid[]=" in url:
+                        rid = int(url.split("radarrid[]=")[1].split("&")[0])
+                        return {"data": [{"radarrId": rid, "subtitles": [
+                            {"code2": "en", "path": f"/movies_external/M{rid}/m{rid}.en.srt", "forced": False, "hi": False},
+                        ]}]}
+                    if "/api/episodes/wanted" in url:
+                        return {"data": []}
+                    return {}
+
+                def _gem_trigger(key, params):
+                    gem_triggers.append(params.get("id"))
+                    return 204
+
+                gem_meta = {}
+                with mock.patch.object(bazarr_archive, "_http_json", side_effect=_gem_http), \
+                     mock.patch.object(bazarr_archive, "_trigger_bazarr_subtitle_sync", side_effect=_gem_trigger), \
+                     mock.patch.object(bazarr_archive, "_wait_for_bazarr_jobs_queue", return_value=True), \
+                     mock.patch("bazarr_archive.time.sleep", side_effect=lambda s: gem_sleeps.append(s)):
+                    res_gem = bazarr_archive._queue_fallback_translations_in_bazarr(
+                        "bkey", poll_interval=0.01, meta_out=gem_meta
+                    )
+
+                self.assertEqual(gem_triggers, [31, 32])  # item 33 stopped immediately after 429 on 32
+                self.assertEqual(gem_sleeps, [15.0])  # paced 15s before 2nd item on 1-key free tier
+                self.assertEqual(res_gem, [{"type": "movie", "id": 31, "language": "tr", "source": "external"}])
+                self.assertTrue(gem_meta["sequential"])
+                self.assertTrue(gem_meta["rate_limited"])
+                self.assertIn("rate limited", gem_meta["rate_limit_error"].lower())
             finally:
                 bootstrapper.PROJECT_ROOT = orig_b_root
                 bootstrapper.CONFIG_FILE = orig_b_cfg
@@ -3899,6 +4013,130 @@ class TestPodMediaV1Core(unittest.TestCase):
             self.assertNotIn("D:\\media_center", txt, f"Hardcoded local path leaked in {rel}")
             lan_hits = [ip for ip in re.findall(r"192\.168\.\d+\.\d+", txt) if ip != "192.168.0.0"]
             self.assertEqual(lan_hits, [], f"Personal LAN IP leaked in {rel}: {lan_hits}")
+
+    def test_bazarr_srt_sanitizer_repairs_malformed_timestamps_and_merged_cues(self):
+        import bazarr_archive
+        import podman_manager
+
+        # 1. Exact Enter Nowhere defect: em-dash arrow, 3-digit minute 00:058:02,623, missing blank line before cue 683
+        broken_enter_nowhere = (
+            "24\n"
+            "00:58:00,596 --> 00:58:01,423\n"
+            "Two!\n"
+            "683\n"
+            "00:58:02,097 \u2014> 00:058:02,623\n"
+            "Three!\n\n"
+            "25\n"
+            "00:58:02,799 --> 00:58:04,100\n"
+            "I have the same necklace!\n"
+        )
+        fixed, changed = bazarr_archive.sanitize_srt_text(broken_enter_nowhere)
+        self.assertTrue(changed)
+        expected = (
+            "1\n00:58:00,596 --> 00:58:01,423\nTwo!\n\n"
+            "2\n00:58:02,097 --> 00:58:02,623\nThree!\n\n"
+            "3\n00:58:02,799 --> 00:58:04,100\nI have the same necklace!\n"
+        )
+        self.assertEqual(fixed, expected)
+        # Idempotent on clean SRT
+        fixed2, changed2 = bazarr_archive.sanitize_srt_text(fixed)
+        self.assertFalse(changed2)
+        self.assertEqual(fixed2, fixed)
+
+        # 2. BOM, CRLF, en-dash arrow, dot ms, single-digit parts, overflow 00:59:60,000 -> 01:00:00,000
+        weird_srt = (
+            "\ufeff1\r\n"
+            "0:1:2.5 \u2013> 00:59:60,12\r\n"
+            "Line one\r\n"
+            "Line two\r\n"
+        )
+        weird_fixed, weird_changed = bazarr_archive.sanitize_srt_text(weird_srt)
+        self.assertTrue(weird_changed)
+        self.assertEqual(weird_fixed, "1\n00:01:02,500 --> 01:00:00,120\nLine one\nLine two\n")
+
+        # 3. Non-SRT garbage returns unchanged (False)
+        garbage, g_changed = bazarr_archive.sanitize_srt_text("<html>not subtitles</html>")
+        self.assertFalse(g_changed)
+        self.assertEqual(garbage, "<html>not subtitles</html>")
+
+        # 4. Path mapping & file sanitization
+        orig_root = bazarr_archive.PROJECT_ROOT
+        orig_media = getattr(podman_manager, "MEDIA_DIR", "./media")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            try:
+                bazarr_archive.PROJECT_ROOT = tmpdir
+                podman_manager.MEDIA_DIR = "./media"
+
+                ext_disk = {
+                    "connected": True,
+                    "media_path": os.path.join(tmpdir, "ext"),
+                    "movies_path": os.path.join(tmpdir, "ext", "movies"),
+                    "series_path": os.path.join(tmpdir, "ext", "series"),
+                }
+                self.assertEqual(
+                    bazarr_archive._map_bazarr_path_to_host("/movies/M1/a.en.srt", active_disk=None),
+                    os.path.join(tmpdir, "media", "movies", "M1", "a.en.srt"),
+                )
+                self.assertEqual(
+                    bazarr_archive._map_bazarr_path_to_host("/tv/S1/e.en.srt", active_disk=None),
+                    os.path.join(tmpdir, "media", "series", "S1", "e.en.srt"),
+                )
+                self.assertEqual(
+                    bazarr_archive._map_bazarr_path_to_host("/series/S1/e.en.srt", active_disk=None),
+                    os.path.join(tmpdir, "media", "series", "S1", "e.en.srt"),
+                )
+                self.assertEqual(bazarr_archive._map_bazarr_path_to_host("/movies_external/M1/m.en.srt", active_disk=None), "")
+                self.assertEqual(
+                    bazarr_archive._map_bazarr_path_to_host("/movies_external/M1/m.en.srt", active_disk=ext_disk),
+                    os.path.join(tmpdir, "ext", "movies", "M1", "m.en.srt"),
+                )
+                self.assertEqual(
+                    bazarr_archive._map_bazarr_path_to_host("/tv_external/S1/e.en.srt", active_disk=ext_disk),
+                    os.path.join(tmpdir, "ext", "series", "S1", "e.en.srt"),
+                )
+                self.assertEqual(
+                    bazarr_archive._map_bazarr_path_to_host("/series_external/S1/e.en.srt", active_disk=ext_disk),
+                    os.path.join(tmpdir, "ext", "series", "S1", "e.en.srt"),
+                )
+
+                bad_movie_srt = os.path.join(tmpdir, "ext", "movies", "Enter Nowhere (2011)", "sub.en.srt")
+                good_ep_srt = os.path.join(tmpdir, "ext", "series", "Show", "ep.en.srt")
+                os.makedirs(os.path.dirname(bad_movie_srt), exist_ok=True)
+                os.makedirs(os.path.dirname(good_ep_srt), exist_ok=True)
+                with open(bad_movie_srt, "w", encoding="utf-8") as fp:
+                    fp.write(broken_enter_nowhere)
+                with open(good_ep_srt, "w", encoding="utf-8") as fp:
+                    fp.write(expected)
+
+                self.assertFalse(bazarr_archive.sanitize_srt_file(good_ep_srt))
+
+                def _mock_wanted_http(url, headers=None, method="GET", payload=None, timeout=10):
+                    if "/api/movies/wanted" in url:
+                        return {"data": [{"radarrId": 7}]}
+                    if "radarrid[]=7" in url:
+                        return {"data": [{"radarrId": 7, "subtitles": [{"path": "/movies_external/Enter Nowhere (2011)/sub.en.srt"}]}]}
+                    if "/api/episodes/wanted" in url:
+                        return {"data": [{"sonarrSeriesId": 8}]}
+                    if "seriesid[]=8" in url:
+                        return {"data": [{"sonarrEpisodeId": 81, "subtitles": [{"path": "/tv_external/Show/ep.en.srt"}]}]}
+                    return {}
+
+                with mock.patch.object(bazarr_archive, "_http_json", side_effect=_mock_wanted_http):
+                    rep = bazarr_archive.repair_wanted_source_subtitles_in_bazarr(bazarr_key="bkey", active_disk=ext_disk)
+
+                self.assertEqual(rep["checked"], 2)
+                self.assertEqual(rep["repaired"], [bad_movie_srt])
+                with open(bad_movie_srt, "r", encoding="utf-8") as fp:
+                    self.assertEqual(fp.read(), expected)
+
+                rl_503 = bazarr_archive._detect_rate_limit_failure(
+                    [{"job_id": 10, "status": "failed", "progress_message": "Gemini translation error: 503 Server Error: Service Unavailable"}],
+                    after_job_id=5,
+                )
+                self.assertTrue(bool(rl_503))
+            finally:
+                bazarr_archive.PROJECT_ROOT = orig_root
+                podman_manager.MEDIA_DIR = orig_media
 
 
 if __name__ == "__main__":

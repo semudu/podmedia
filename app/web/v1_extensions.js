@@ -452,6 +452,7 @@
         setDisplay('set-field-bazarr-translator-source', dlOn && bazOn && bazTransMode !== 'off', 'flex');
         setDisplay('set-field-bazarr-gemini-key', dlOn && bazOn && bazTransMode === 'gemini', 'flex');
         setDisplay('set-field-bazarr-gemini-model', dlOn && bazOn && bazTransMode === 'gemini', 'flex');
+        setDisplay('set-field-bazarr-gemini-tier', dlOn && bazOn && bazTransMode === 'gemini', 'flex');
         setDisplay('set-field-bazarr-openai-url', dlOn && bazOn && bazTransMode === 'openai_compatible', 'flex');
         setDisplay('set-field-bazarr-openai-model', dlOn && bazOn && bazTransMode === 'openai_compatible', 'flex');
         setDisplay('set-field-bazarr-openai-key', dlOn && bazOn && bazTransMode === 'openai_compatible', 'flex');
@@ -693,11 +694,17 @@
         if (el('set-bazarr-translator-source')) el('set-bazarr-translator-source').value = s.bazarr_translator_source_lang || 'en';
         if (el('set-bazarr-gemini-key')) {
             el('set-bazarr-gemini-key').value = '';
+            const kCnt = Number(s.bazarr_gemini_key_count || (s.bazarr_gemini_key_set ? 1 : 0));
             el('set-bazarr-gemini-key').placeholder = s.bazarr_gemini_key_set
-                ? (isTr() ? '✓ Kayıtlı (değiştirmek için yeni anahtar girin)' : '✓ Saved (enter new key to replace)')
-                : 'AIza... (virgülle çoklu anahtar destekli)';
+                ? (isTr()
+                    ? `✓ Kayıtlı (${kCnt} anahtar — değiştirmek için yeni anahtar(lar) girin)`
+                    : `✓ Saved (${kCnt} key(s) — enter new comma-separated keys to replace)`)
+                : (isTr()
+                    ? 'AIza... (farklı projelerden anahtarları virgülle ayırın)'
+                    : 'AIza... (comma-separated across distinct projects)');
         }
         if (el('set-bazarr-gemini-model')) el('set-bazarr-gemini-model').value = s.bazarr_gemini_model || 'gemini-flash-lite-latest';
+        if (el('set-bazarr-gemini-tier')) el('set-bazarr-gemini-tier').value = s.bazarr_gemini_tier || 'free';
         if (el('set-bazarr-openai-url')) el('set-bazarr-openai-url').value = s.bazarr_openai_base_url || '';
         if (el('set-bazarr-openai-model')) el('set-bazarr-openai-model').value = s.bazarr_openai_model || '';
         if (el('set-bazarr-openai-key')) {
@@ -751,6 +758,7 @@
             bazarr_translator_source_lang: (el('set-bazarr-translator-source')?.value || 'en').trim(),
             bazarr_gemini_api_key: (el('set-bazarr-gemini-key')?.value || '').trim(),
             bazarr_gemini_model: (el('set-bazarr-gemini-model')?.value || 'gemini-flash-lite-latest').trim(),
+            bazarr_gemini_tier: (el('set-bazarr-gemini-tier')?.value || 'free').trim(),
             bazarr_openai_base_url: (el('set-bazarr-openai-url')?.value || '').trim(),
             bazarr_openai_model: (el('set-bazarr-openai-model')?.value || '').trim(),
             bazarr_openai_api_key: (el('set-bazarr-openai-key')?.value || '').trim(),

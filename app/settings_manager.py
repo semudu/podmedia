@@ -574,7 +574,11 @@ def get_settings():
             cfg.get("bazarr", "translator_source_lang", fallback="en").strip().lower()[:2] or "en"
         ) if len(cfg.get("bazarr", "translator_source_lang", fallback="en").strip()) == 2 and cfg.get("bazarr", "translator_source_lang", fallback="en").strip().isalpha() else "en",
         "bazarr_gemini_key_set": bool(cfg.get("bazarr", "gemini_api_key", fallback="").strip()),
+        "bazarr_gemini_key_count": len(_bs._parse_gemini_keys(cfg.get("bazarr", "gemini_api_key", fallback=""))),
         "bazarr_gemini_model": gemini_model,
+        "bazarr_gemini_tier": _bs._normalize_gemini_tier(
+            cfg.get("bazarr", "gemini_tier", fallback=_bs.DEFAULT_GEMINI_TIER)
+        ),
         "bazarr_openai_base_url": cfg.get("bazarr", "openai_base_url", fallback="").strip(),
         "bazarr_openai_model": cfg.get("bazarr", "openai_model", fallback="").strip(),
         "bazarr_openai_key_set": bool(cfg.get("bazarr", "openai_api_key", fallback="").strip()),
@@ -758,11 +762,15 @@ def save_settings(payload):
         bootstrapper._normalize_gemini_model(payload.get("bazarr_gemini_model"))
         if "bazarr_gemini_model" in payload else None
     )
+    b_gem_tier = (
+        bootstrapper._normalize_gemini_tier(payload.get("bazarr_gemini_tier"))
+        if "bazarr_gemini_tier" in payload else None
+    )
     b_oai_url = str(payload.get("bazarr_openai_base_url", "") or "").strip() if "bazarr_openai_base_url" in payload else None
     b_oai_model = str(payload.get("bazarr_openai_model", "") or "").strip() if "bazarr_openai_model" in payload else None
     b_oai_key = str(payload.get("bazarr_openai_api_key", "") or "").strip() if "bazarr_openai_api_key" in payload else ""
 
-    if any(x is not None for x in (b_os_user, b_trans_mode, b_trans_src, b_gem_model, b_oai_url, b_oai_model)) or b_os_pass or b_subdl_key or b_gem_key or b_oai_key:
+    if any(x is not None for x in (b_os_user, b_trans_mode, b_trans_src, b_gem_model, b_gem_tier, b_oai_url, b_oai_model)) or b_os_pass or b_subdl_key or b_gem_key or b_oai_key:
         if not cfg.has_section("bazarr"):
             cfg.add_section("bazarr")
         if b_os_user is not None:
@@ -790,6 +798,10 @@ def save_settings(payload):
             if b_gem_model != cfg.get("bazarr", "gemini_model", fallback=bootstrapper.DEFAULT_GEMINI_MODEL):
                 bazarr_changed = True
             cfg.set("bazarr", "gemini_model", b_gem_model)
+        if b_gem_tier is not None:
+            if b_gem_tier != cfg.get("bazarr", "gemini_tier", fallback=bootstrapper.DEFAULT_GEMINI_TIER):
+                bazarr_changed = True
+            cfg.set("bazarr", "gemini_tier", b_gem_tier)
         if b_oai_url is not None:
             if b_oai_url != cfg.get("bazarr", "openai_base_url", fallback=""):
                 bazarr_changed = True

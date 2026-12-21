@@ -737,6 +737,13 @@
                             <label for="set-bazarr-gemini-model" data-i18n="lblBazarrGeminiModel">Gemini Modeli</label>
                             <input type="text" id="set-bazarr-gemini-model" value="gemini-flash-lite-latest" placeholder="gemini-flash-lite-latest">
                         </div>
+                        <div class="field" id="set-field-bazarr-gemini-tier" style="display: none;">
+                            <label for="set-bazarr-gemini-tier" data-i18n="lblBazarrGeminiTier">Gemini Kota / Hız Modu</label>
+                            <select id="set-bazarr-gemini-tier">
+                                <option value="free" data-i18n="optGeminiTierFree">Ücretsiz / Free Tier (Kota Korumalı • Tek Tek Sıralı)</option>
+                                <option value="paid" data-i18n="optGeminiTierPaid">Ücretli / Pay-As-You-Go (Hızlı • Paralel)</option>
+                            </select>
+                        </div>
                         <div class="field" id="set-field-bazarr-openai-url" style="display: none; grid-column: 1 / -1;">
                             <label for="set-bazarr-openai-url" data-i18n="lblBazarrOpenAIUrl">OpenAI Uyumlu API URL (Base URL)</label>
                             <input type="text" id="set-bazarr-openai-url" placeholder="https://openrouter.ai/api/v1">
@@ -749,7 +756,7 @@
                             <label for="set-bazarr-openai-key" data-i18n="lblBazarrOpenAIKey">OpenAI Uyumlu API Anahtarı (Opsiyonel)</label>
                             <input type="password" id="set-bazarr-openai-key" autocomplete="off" placeholder="sk-...">
                         </div>
-                        <div class="eco-sub" style="grid-column: 1 / -1;" data-i18n="bazarrFreeProvidersNote">Dahili ücretsiz/şifresiz altyazı kaynakları, ffsubsync ses senkronizasyonu ve Subzero temizliği Bazarr açılırken otomatik etkinleştirilir. Çeviri açıldığında gerçek Türkçe altyazı çıkınca otomatik üzerine yükseltilir.</div>
+                        <div class="eco-sub" style="grid-column: 1 / -1;" data-i18n="bazarrFreeProvidersNote">Ücretsiz/şifresiz altyazı kaynakları, gerçekçi skor eşikleri (Dizi %85 / Film %72), ffsubsync ve Subzero otomatik etkinleştirilir. Birden fazla Google projesinden Gemini anahtarını virgülle ayırarak girebilirsiniz.</div>
                     </div>
                 </div>
 
@@ -957,8 +964,8 @@
                             <input type="password" id="set-bazarr-subdl-key" autocomplete="off" placeholder="subdl.com API key">
                         </div>
                         <div class="field">
-                            <label for="set-bazarr-os-user" data-i18n="lblBazarrOsUser">OpenSubtitles.com Kullanıcı (Opsiyonel)</label>
-                            <input type="text" id="set-bazarr-os-user" autocomplete="off" placeholder="username">
+                            <label for="set-bazarr-os-user" data-i18n="lblBazarrOsUser">OpenSubtitles.com Kullanıcı Adı (E-posta değil)</label>
+                            <input type="text" id="set-bazarr-os-user" autocomplete="off" placeholder="username (not email)">
                         </div>
                         <div class="field">
                             <label for="set-bazarr-os-pass" data-i18n="lblBazarrOsPass">OpenSubtitles.com Şifre (Opsiyonel)</label>
@@ -1228,7 +1235,8 @@
                 restartingApp: 'PodMedia yeniden başlatılıyor, sayfa otomatik yenilenecek...',
                 lblSubtitleLangs: 'Altyazı Dilleri (Bazarr • ISO Kodu)',
                 lblBazarrSubdlKey: 'SubDL API Anahtarı (Opsiyonel)',
-                lblBazarrOsUser: 'OpenSubtitles.com Kullanıcı (Opsiyonel)',
+                lblBazarrOsUser: 'OpenSubtitles.com Kullanıcı Adı (E-posta değil)',
+                errOsUserEmail: 'OpenSubtitles.com için e-posta adresi değil kullanıcı adınızı girin.',
                 lblBazarrOsPass: 'OpenSubtitles.com Şifre (Opsiyonel)',
                 lblBazarrArchiveSched: 'Harici Arşiv Altyazı Bakımı',
                 optArchOff: 'Kapalı (Disk uykuda hiç taranmaz)',
@@ -1250,6 +1258,9 @@
                 optTransSrcKo: 'Korece (ko)',
                 lblBazarrGeminiKey: 'Google Gemini API Anahtarı (AI Studio)',
                 lblBazarrGeminiModel: 'Gemini Modeli',
+                lblBazarrGeminiTier: 'Gemini Kota / Hız Modu',
+                optGeminiTierFree: 'Ücretsiz / Free Tier (Kota Korumalı • Tek Tek Sıralı)',
+                optGeminiTierPaid: 'Ücretli / Pay-As-You-Go (Hızlı • Paralel)',
                 lblBazarrOpenAIUrl: 'OpenAI Uyumlu API URL (Base URL)',
                 lblBazarrOpenAIModel: 'Model Adı',
                 lblBazarrOpenAIKey: 'OpenAI Uyumlu API Anahtarı (Opsiyonel)',
@@ -1276,7 +1287,7 @@
                 maintMusicDiscBtn: '✨ Önerileri İndir',
                 logsBtn: 'Loglar ↗',
                 actionDone: 'Tamamlandı',
-                bazarrFreeProvidersNote: 'Dahili ücretsiz/şifresiz altyazı kaynakları, ffsubsync ses senkronizasyonu ve Subzero temizliği Bazarr açılırken otomatik etkinleştirilir. Çeviri açıldığında gerçek Türkçe altyazı çıkınca otomatik üzerine yükseltilir.',
+                bazarrFreeProvidersNote: 'Ücretsiz/şifresiz altyazı kaynakları, gerçekçi skor eşikleri (Dizi %85 / Film %72), ffsubsync ve Subzero otomatik etkinleştirilir. Birden fazla Google projesinden Gemini anahtarını virgülle ayırarak girebilirsiniz.',
                 lblJellyfinUser: 'Jellyfin Yönetici Kullanıcı Adı',
                 lblJellyfinPass: 'Jellyfin Yönetici Şifresi (İlk Kurulum)',
                 lblMediaServer: 'Medya Sunucusu',
@@ -1538,7 +1549,8 @@
                 restartingApp: 'Restarting PodMedia, reloading page automatically...',
                 lblSubtitleLangs: 'Subtitle Languages (Bazarr • ISO Code)',
                 lblBazarrSubdlKey: 'SubDL API Key (Optional)',
-                lblBazarrOsUser: 'OpenSubtitles.com Username (Optional)',
+                lblBazarrOsUser: 'OpenSubtitles.com Username (Not email)',
+                errOsUserEmail: 'Enter your OpenSubtitles.com username, not your email address.',
                 lblBazarrOsPass: 'OpenSubtitles.com Password (Optional)',
                 lblBazarrArchiveSched: 'External Archive Subtitle Maintenance',
                 optArchOff: 'Off (Skip sleeping archive)',
@@ -1560,6 +1572,9 @@
                 optTransSrcKo: 'Korean (ko)',
                 lblBazarrGeminiKey: 'Google Gemini API Key (AI Studio)',
                 lblBazarrGeminiModel: 'Gemini Model',
+                lblBazarrGeminiTier: 'Gemini Quota / Speed Tier',
+                optGeminiTierFree: 'Free Tier (Rate-Limit Safe • Sequential Pacing)',
+                optGeminiTierPaid: 'Pay-As-You-Go / Paid (Fast • Parallel)',
                 lblBazarrOpenAIUrl: 'OpenAI-Compatible API URL (Base URL)',
                 lblBazarrOpenAIModel: 'Model Name',
                 lblBazarrOpenAIKey: 'OpenAI-Compatible API Key (Optional)',
@@ -1586,7 +1601,7 @@
                 maintMusicDiscBtn: '✨ Download Mixes',
                 logsBtn: 'Logs ↗',
                 actionDone: 'Completed',
-                bazarrFreeProvidersNote: 'Built-in free zero-login subtitle providers, ffsubsync audio alignment, and Subzero cleanup are enabled automatically on Bazarr startup.',
+                bazarrFreeProvidersNote: 'Free zero-login providers, realistic score thresholds (TV 85% / Movie 72%), ffsubsync alignment, and Subzero cleanup are configured automatically. Comma-separated Gemini keys from distinct projects rotate automatically.',
                 lblJellyfinUser: 'Jellyfin Admin Username',
                 lblJellyfinPass: 'Jellyfin Admin Password (First Setup)',
                 lblMediaServer: 'Media Server',
@@ -2848,6 +2863,10 @@
                     trakt_sync_watched: document.getElementById('set-trakt-watched').checked,
                     ...(window.PodMediaV1 ? window.PodMediaV1.collectSettingsPayload() : {})
                 };
+                if (payload.bazarr_opensubtitles_user && payload.bazarr_opensubtitles_user.includes('@')) {
+                    if (msg) { msg.style.color = 'var(--red)'; msg.innerText = t('errOsUserEmail'); }
+                    return;
+                }
                 const res = await fetch('/api/settings', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -3071,7 +3090,7 @@
                         <div class="settings-grid" style="gap:8px;">
                             <div class="field"><label for="wiz-sub-langs" data-i18n="wizSubLangsLbl">Altyazı Dilleri (ISO)</label><input type="text" id="wiz-sub-langs" value="tr,en" placeholder="tr,en"></div>
                             <div class="field"><label for="wiz-bz-subdl-key" data-i18n="lblBazarrSubdlKey">SubDL API Anahtarı (Opsiyonel)</label><input type="password" id="wiz-bz-subdl-key" autocomplete="off" placeholder="Optional API key"></div>
-                            <div class="field"><label for="wiz-bz-os-user" data-i18n="lblBazarrOsUser">OpenSubtitles.com Kullanıcı (Opsiyonel)</label><input type="text" id="wiz-bz-os-user" autocomplete="off" placeholder="Optional username"></div>
+                            <div class="field"><label for="wiz-bz-os-user" data-i18n="lblBazarrOsUser">OpenSubtitles.com Kullanıcı Adı (E-posta değil)</label><input type="text" id="wiz-bz-os-user" autocomplete="off" placeholder="username (not email)"></div>
                             <div class="field"><label for="wiz-bz-os-pass" data-i18n="lblBazarrOsPass">OpenSubtitles.com Şifre (Opsiyonel)</label><input type="password" id="wiz-bz-os-pass" autocomplete="off" placeholder="Optional password"></div>
                             <div class="field">
                                 <label for="wiz-bz-translator" data-i18n="wizBazarrTranslatorLbl">Otomatik Çeviri Fallback (Opsiyonel)</label>
@@ -3175,6 +3194,6 @@
         </div>
     </div>
 
-    <script src="/web/v1_extensions.js?v=1.3.4"></script>
+    <script src="/web/v1_extensions.js?v=1.3.5"></script>
 </body>
 </html>

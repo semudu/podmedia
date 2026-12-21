@@ -488,14 +488,67 @@ def _run_task_stage(bazarr_key, candidate_ids, available_tasks, deadline, poll_i
     return triggered, finished, errors
 
 
+_RATE_LIMIT_MARKERS = (
+    "rate limit",
+    "429",
+    "quota",
+    "resource_exhausted",
+    "too many requests",
+    "503",
+    "service unavailable",
+    "overloaded",
+)
+
+
+def _list_bazarr_jobs(bazarr_key):
+    """Returns all job entries from Bazarr's jobs_queue."""
+    hdrs = {"X-API-KEY": bazarr_key, "Accept": "application/json"}
+    return _extract_tasks(_http_json("http://127.0.0.1:6767/api/system/jobs", headers=hdrs, timeout=6))
+
+
 def _get_active_bazarr_jobs(bazarr_key):
     """Returns currently running or pending jobs from Bazarr's jobs_queue (including ffsubsync)."""
-    hdrs = {"X-API-KEY": bazarr_key, "Accept": "application/json"}
-    rows = _extract_tasks(_http_json("http://127.0.0.1:6767/api/system/jobs", headers=hdrs, timeout=6))
     return [
-        j for j in rows
+        j for j in _list_bazarr_jobs(bazarr_key)
         if str(j.get("status") or "").strip().lower() in ("running", "pending")
     ]
+
+
+def _detect_rate_limit_failure(jobs, after_job_id=0):
+    """Returns the error message if a recent Bazarr job failed due to API rate limiting or quota exhaustion."""
+    for j in (jobs or []):
+        if not isinstance(j, dict):
+            continue
+        try:
+            jid = int(j.get("job_id") or 0)
+        except (TypeError, ValueError):
+            jid = 0
+        if jid <= int(after_job_id or 0):
+            continue
+        if str(j.get("status") or "").strip().lower() != "failed":
+            continue
+        msg = str(j.get("progress_message") or "").strip()
+        low = msg.lower()
+        if any(tok in low for tok in _RATE_LIMIT_MARKERS):
+            return msg
+    return ""
+
+
+def _has_target_subtitle(subtitles, target_lang, forced=False, hi=False):
+    """Returns True if subtitles already contain a valid external or embedded track matching target_lang."""
+    target = str(target_lang or "").strip().lower()
+    if not target:
+        return False
+    for s in (subtitles or []):
+        if not isinstance(s, dict):
+            continue
+        if str(s.get("code2") or "").strip().lower() != target:
+            continue
+        if bool(s.get("forced")) != bool(forced) or bool(s.get("hi")) != bool(hi):
+            continue
+        if str(s.get("path") or "").strip() or s.get("embedded_track_id") is not None:
+            return True
+    return False
 
 
 def _pick_translation_source_sub(subtitles, src_lang):
@@ -523,10 +576,17 @@ def _pick_translation_source_sub(subtitles, src_lang):
     return None
 
 
-def _queue_fallback_translations_in_bazarr(bazarr_key, max_batch=6):
+def _queue_fallback_translations_in_bazarr(
+    bazarr_key,
+    max_batch=None,
+    pace_seconds=None,
+    deadline=None,
+    poll_interval=2.0,
+    meta_out=None,
+):
     """Queues Bazarr fallback translations for archive movies/episodes missing the target language
-    that already have an external or embedded source-language subtitle."""
-    if not bazarr_key or max_batch <= 0:
+    that already have an external or embedded source-language subtitle, respecting Gemini rate limits."""
+    if not bazarr_key:
         return []
     hdrs = {"X-API-KEY": bazarr_key, "Accept": "application/json"}
     try:
@@ -537,6 +597,41 @@ def _queue_fallback_translations_in_bazarr(bazarr_key, max_batch=6):
     if not bool(trans_cfg.get("translate_fallback_enabled")):
         return []
     src_lang = str(trans_cfg.get("translate_fallback_source_language") or "en").strip().lower() or "en"
+    trans_type = str(trans_cfg.get("translator_type") or "").strip().lower()
+
+    if trans_type == "gemini":
+        try:
+            import bootstrapper
+            creds = bootstrapper._read_bazarr_creds()
+            key_count = max(
+                len(trans_cfg.get("gemini_keys") or []),
+                len(creds.get("gemini_keys") or []),
+                1,
+            )
+            prof = bootstrapper.get_gemini_rate_profile(
+                creds.get("gemini_tier", bootstrapper.DEFAULT_GEMINI_TIER),
+                key_count,
+            )
+        except Exception:
+            prof = {"max_batch": 5, "pace_seconds": 15.0, "sequential": True}
+    else:
+        prof = {"max_batch": 12, "pace_seconds": 0.0, "sequential": False}
+
+    eff_max_batch = int(max_batch) if max_batch is not None else int(prof["max_batch"])
+    eff_pace = max(0.0, float(pace_seconds) if pace_seconds is not None else float(prof["pace_seconds"]))
+    sequential = bool(prof["sequential"])
+    if eff_max_batch <= 0:
+        return []
+
+    state = {
+        "sequential": sequential,
+        "rate_limited": False,
+        "rate_limit_error": "",
+        "max_batch": eff_max_batch,
+        "pace_seconds": eff_pace,
+    }
+    if isinstance(meta_out, dict):
+        meta_out.update(state)
 
     queued = []
 
@@ -550,11 +645,97 @@ def _queue_fallback_translations_in_bazarr(bazarr_key, max_batch=6):
         candidates.sort(key=lambda m: (bool(m.get("forced")), bool(m.get("hi"))))
         return str(candidates[0].get("code2") or "").strip().lower()
 
+    def _submit_candidate(media_kind, item_id, target_lang, subtitles_list):
+        if len(queued) >= eff_max_batch or state["rate_limited"]:
+            return "stop"
+        if deadline is not None and time.time() >= deadline:
+            return "stop"
+        if _has_target_subtitle(subtitles_list, target_lang):
+            return "skip"
+        picked = _pick_translation_source_sub(subtitles_list, src_lang)
+        if not picked:
+            return "skip"
+        kind, sub_obj = picked
+        params = {
+            "action": "translate",
+            "language": target_lang,
+            "type": media_kind,
+            "id": int(item_id),
+            "forced": "False",
+            "hi": "False",
+        }
+        if kind == "external":
+            sub_path = str(sub_obj["path"])
+            params["path"] = sub_path
+            if sub_path.lower().endswith(".srt"):
+                try:
+                    ext_disk = _get_connected_disk_if_external() if _is_external_bazarr_path(sub_path) else None
+                    host_p = _map_bazarr_path_to_host(sub_path, active_disk=ext_disk)
+                    sanitize_srt_file(host_p)
+                except Exception:
+                    pass
+        else:
+            params["subtitles_id"] = int(sub_obj["id"])
+
+        if sequential and queued and eff_pace > 0:
+            sleep_for = min(eff_pace, max(0.0, deadline - time.time())) if deadline is not None else eff_pace
+            if sleep_for > 0:
+                time.sleep(sleep_for)
+            if deadline is not None and time.time() >= deadline:
+                return "stop"
+
+        prev_max_id = 0
+        if sequential:
+            try:
+                prev_max_id = max(
+                    (int(j.get("job_id") or 0) for j in _list_bazarr_jobs(bazarr_key) if isinstance(j, dict) and j.get("job_id") is not None),
+                    default=0,
+                )
+            except Exception:
+                prev_max_id = 0
+
+        try:
+            _trigger_bazarr_subtitle_sync(bazarr_key, params)
+        except urllib.error.HTTPError as exc:
+            code = int(getattr(exc, "code", 0) or 0)
+            if code in (429, 503):
+                state["rate_limited"] = True
+                state["rate_limit_error"] = f"HTTP {code}: {exc}"
+                if isinstance(meta_out, dict):
+                    meta_out.update(state)
+                return "stop"
+            return "skip"
+        except Exception:
+            return "skip"
+
+        if sequential:
+            item_dl = min(deadline, time.time() + 180.0) if deadline is not None else (time.time() + 180.0)
+            p_wait = min(float(poll_interval or 2.0), 2.0)
+            _wait_for_bazarr_jobs_queue(
+                bazarr_key,
+                item_dl,
+                poll_interval=p_wait,
+                settle_grace=0.05 if p_wait < 0.5 else 2.0,
+            )
+            try:
+                rl_msg = _detect_rate_limit_failure(_list_bazarr_jobs(bazarr_key), after_job_id=prev_max_id)
+            except Exception:
+                rl_msg = ""
+            if rl_msg:
+                state["rate_limited"] = True
+                state["rate_limit_error"] = rl_msg
+                if isinstance(meta_out, dict):
+                    meta_out.update(state)
+                return "stop"
+
+        queued.append({"type": media_kind, "id": int(item_id), "language": target_lang, "source": kind})
+        return "ok"
+
     # 1. Wanted Movies
     try:
         m_wanted = _http_json("http://127.0.0.1:6767/api/movies/wanted?length=200", headers=hdrs, timeout=10) or {}
         for row in (m_wanted.get("data") or []):
-            if len(queued) >= max_batch:
+            if len(queued) >= eff_max_batch or state["rate_limited"]:
                 break
             if not isinstance(row, dict):
                 continue
@@ -565,36 +746,21 @@ def _queue_fallback_translations_in_bazarr(bazarr_key, max_batch=6):
             try:
                 m_det = _http_json(f"http://127.0.0.1:6767/api/movies?radarrid[]={int(rad_id)}", headers=hdrs, timeout=8) or {}
                 m_rows = m_det.get("data") or []
-                picked = _pick_translation_source_sub((m_rows[0] or {}).get("subtitles") if m_rows else [], src_lang)
-                if not picked:
-                    continue
-                kind, sub_obj = picked
-                params = {
-                    "action": "translate",
-                    "language": target_lang,
-                    "type": "movie",
-                    "id": int(rad_id),
-                    "forced": "False",
-                    "hi": "False",
-                }
-                if kind == "external":
-                    params["path"] = str(sub_obj["path"])
-                else:
-                    params["subtitles_id"] = int(sub_obj["id"])
-                _trigger_bazarr_subtitle_sync(bazarr_key, params)
-                queued.append({"type": "movie", "id": int(rad_id), "language": target_lang, "source": kind})
+                subs_list = (m_rows[0] or {}).get("subtitles") if m_rows else []
+                if _submit_candidate("movie", int(rad_id), target_lang, subs_list) == "stop":
+                    break
             except Exception:
                 continue
     except Exception:
         pass
 
     # 2. Wanted Episodes
-    if len(queued) < max_batch:
+    if len(queued) < eff_max_batch and not state["rate_limited"] and (deadline is None or time.time() < deadline):
         try:
             e_wanted = _http_json("http://127.0.0.1:6767/api/episodes/wanted?length=200", headers=hdrs, timeout=10) or {}
             ep_cache = {}
             for row in (e_wanted.get("data") or []):
-                if len(queued) >= max_batch:
+                if len(queued) >= eff_max_batch or state["rate_limited"]:
                     break
                 if not isinstance(row, dict):
                     continue
@@ -617,24 +783,8 @@ def _queue_fallback_translations_in_bazarr(bazarr_key, max_batch=6):
                             for e in (ep_det.get("data") or [])
                             if isinstance(e, dict) and e.get("sonarrEpisodeId") is not None
                         }
-                    picked = _pick_translation_source_sub(ep_cache.get(sid_int, {}).get(eid_int, []), src_lang)
-                    if not picked:
-                        continue
-                    kind, sub_obj = picked
-                    params = {
-                        "action": "translate",
-                        "language": target_lang,
-                        "type": "episode",
-                        "id": eid_int,
-                        "forced": "False",
-                        "hi": "False",
-                    }
-                    if kind == "external":
-                        params["path"] = str(sub_obj["path"])
-                    else:
-                        params["subtitles_id"] = int(sub_obj["id"])
-                    _trigger_bazarr_subtitle_sync(bazarr_key, params)
-                    queued.append({"type": "episode", "id": eid_int, "language": target_lang, "source": kind})
+                    if _submit_candidate("episode", eid_int, target_lang, ep_cache.get(sid_int, {}).get(eid_int, [])) == "stop":
+                        break
                 except Exception:
                     continue
         except Exception:
@@ -782,6 +932,254 @@ def _map_plex_path_to_host(plex_path, active_disk=None):
         local_base = os.path.abspath(os.path.join(PROJECT_ROOT, media_cfg)) if not os.path.isabs(media_cfg) else media_cfg
         return os.path.join(local_base, rel)
     return ""
+
+
+_SRT_TS_LINE_RE = re.compile(
+    r"^\s*(\d{1,3}):(\d{1,3}):(\d{1,3})(?:[.,:](\d{1,4}))?"
+    r"\s*(?:-->|--->|->|==>|\u2014>|\u2013>|\u2014|\u2013)\s*"
+    r"(\d{1,3}):(\d{1,3}):(\d{1,3})(?:[.,:](\d{1,4}))?"
+    r"((?:\s+\S.*)?)\s*$"
+)
+_SRT_STRICT_TS_RE = re.compile(
+    r"^(\d{2,}):(\d{2}):(\d{2}),(\d{3}) --> (\d{2,}):(\d{2}):(\d{2}),(\d{3})(?:\s+\S.*)?$"
+)
+
+
+def _format_srt_ts(h_s, m_s, s_s, ms_s):
+    total_sec = int(h_s) * 3600 + int(m_s) * 60 + int(s_s)
+    h, rem = divmod(max(0, total_sec), 3600)
+    m, s = divmod(rem, 60)
+    ms = str(ms_s or "0").strip().ljust(3, "0")[:3]
+    return f"{h:02d}:{m:02d}:{s:02d},{ms}"
+
+
+def _is_strict_srt_valid(text):
+    if not text or text.startswith("\ufeff"):
+        return False
+    norm = text.replace("\r\n", "\n")
+    if "\r" in norm:
+        return False
+    blocks = re.split(r"\n{2,}", norm.strip())
+    if not blocks or blocks == [""]:
+        return False
+    for blk in blocks:
+        lines = blk.split("\n")
+        if len(lines) < 2 or not lines[0].strip().isdigit():
+            return False
+        m = _SRT_STRICT_TS_RE.match(lines[1])
+        if not m:
+            return False
+        _, m1, s1, _, _, m2, s2, _ = m.groups()
+        if int(m1) > 59 or int(s1) > 59 or int(m2) > 59 or int(s2) > 59:
+            return False
+        if any(_SRT_TS_LINE_RE.match(ln) for ln in lines[2:]):
+            return False
+    return True
+
+
+def sanitize_srt_text(text):
+    """Repairs malformed SRT syntax (bad arrows, 3-digit timestamps, missing blank lines) so strict parsers accept it."""
+    if not isinstance(text, str) or not text.strip():
+        return text, False
+    if _is_strict_srt_valid(text):
+        return text, False
+
+    norm = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    lines = norm.split("\n")
+    ts_matches = []
+    for idx, line in enumerate(lines):
+        m = _SRT_TS_LINE_RE.match(line)
+        if m:
+            ts_matches.append((idx, m))
+    if not ts_matches:
+        return text, False
+
+    header_starts = []
+    for k, (ts_idx, _) in enumerate(ts_matches):
+        prev_ts_idx = ts_matches[k - 1][0] if k > 0 else -1
+        if ts_idx > 0 and (ts_idx - 1) > prev_ts_idx and lines[ts_idx - 1].strip().isdigit():
+            header_starts.append(ts_idx - 1)
+        else:
+            header_starts.append(ts_idx)
+
+    blocks = []
+    for k, (ts_idx, m) in enumerate(ts_matches):
+        end_idx = header_starts[k + 1] if (k + 1) < len(header_starts) else len(lines)
+        body = list(lines[ts_idx + 1:end_idx])
+        while body and not body[0].strip():
+            body.pop(0)
+        while body and not body[-1].strip():
+            body.pop()
+        start_ts = _format_srt_ts(m.group(1), m.group(2), m.group(3), m.group(4))
+        end_ts = _format_srt_ts(m.group(5), m.group(6), m.group(7), m.group(8))
+        trailing = (" " + m.group(9).strip()) if (m.group(9) and m.group(9).strip()) else ""
+        cue_lines = [str(k + 1), f"{start_ts} --> {end_ts}{trailing}"] + body
+        blocks.append("\n".join(cue_lines))
+
+    repaired = "\n\n".join(blocks) + "\n"
+    if _is_strict_srt_valid(repaired) and repaired != text:
+        return repaired, True
+    return text, False
+
+
+def sanitize_srt_file(host_path):
+    """Repairs a malformed .srt file on disk atomically in UTF-8 without touching valid files."""
+    if not host_path or not str(host_path).lower().endswith(".srt") or not os.path.isfile(host_path):
+        return False
+    try:
+        if os.path.getsize(host_path) > 10 * 1024 * 1024:
+            return False
+        with open(host_path, "rb") as fh:
+            raw_bytes = fh.read()
+    except Exception:
+        return False
+
+    raw_text = None
+    for enc in ("utf-8", "cp1254", "latin-1"):
+        try:
+            raw_text = raw_bytes.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if raw_text is None:
+        return False
+
+    repaired, changed = sanitize_srt_text(raw_text)
+    if not changed:
+        return False
+
+    tmp_path = f"{host_path}.podmedia.tmp"
+    try:
+        with open(tmp_path, "wb") as fh:
+            fh.write(repaired.encode("utf-8"))
+        os.replace(tmp_path, host_path)
+        return True
+    except Exception:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
+        return False
+
+
+def _is_external_bazarr_path(bazarr_path):
+    p = str(bazarr_path or "").replace("\\", "/").strip()
+    return p.startswith(("/movies_external/", "/tv_external/", "/series_external/"))
+
+
+def _get_connected_disk_if_external():
+    try:
+        import podman_manager
+        from disk_manager import disk_manager
+        if podman_manager.get_containers_using_external_disk():
+            return disk_manager.get_active_disk()
+    except Exception:
+        pass
+    return None
+
+
+def _map_bazarr_path_to_host(bazarr_path, active_disk=None):
+    """Maps container-side Bazarr paths (/movies_external, /tv_external, /series_external, /movies, /tv, /series) to host paths."""
+    import podman_manager
+
+    p = str(bazarr_path or "").replace("\\", "/").strip()
+    if not p:
+        return ""
+
+    ext_ok = bool(active_disk and active_disk.get("connected"))
+    if p.startswith("/movies_external/"):
+        if not ext_ok:
+            return ""
+        base = active_disk.get("movies_path") or (
+            os.path.join(active_disk["media_path"], "movies") if active_disk.get("media_path") else ""
+        )
+        return os.path.join(base, p[len("/movies_external/"):].replace("/", os.sep)) if base else ""
+
+    for ext_pref in ("/tv_external/", "/series_external/"):
+        if p.startswith(ext_pref):
+            if not ext_ok:
+                return ""
+            base = active_disk.get("series_path") or (
+                os.path.join(active_disk["media_path"], "series") if active_disk.get("media_path") else ""
+            )
+            return os.path.join(base, p[len(ext_pref):].replace("/", os.sep)) if base else ""
+
+    media_cfg = getattr(podman_manager, "MEDIA_DIR", "./media")
+    local_base = os.path.abspath(os.path.join(PROJECT_ROOT, media_cfg)) if not os.path.isabs(media_cfg) else media_cfg
+    if p.startswith("/movies/"):
+        return os.path.join(local_base, "movies", p[len("/movies/"):].replace("/", os.sep))
+    for loc_pref in ("/tv/", "/series/"):
+        if p.startswith(loc_pref):
+            return os.path.join(local_base, "series", p[len(loc_pref):].replace("/", os.sep))
+    return ""
+
+
+def repair_wanted_source_subtitles_in_bazarr(bazarr_key=None, active_disk=None):
+    """Scans Bazarr's wanted movies/episodes and repairs malformed external .srt source files before translation."""
+    key = bazarr_key or _read_bazarr_api_key()
+    if not key:
+        return {"checked": 0, "repaired": []}
+    hdrs = {"X-API-KEY": key, "Accept": "application/json"}
+    candidate_paths = []
+    seen_paths = set()
+
+    def _collect(subs):
+        for s in (subs or []):
+            if not isinstance(s, dict):
+                continue
+            sp = str(s.get("path") or "").strip()
+            if sp and sp.lower().endswith(".srt") and sp not in seen_paths:
+                seen_paths.add(sp)
+                candidate_paths.append(sp)
+
+    try:
+        m_wanted = _http_json("http://127.0.0.1:6767/api/movies/wanted?length=200", headers=hdrs, timeout=8) or {}
+        seen_rad = set()
+        for row in (m_wanted.get("data") or []):
+            rid = row.get("radarrId") if isinstance(row, dict) else None
+            if rid is None or rid in seen_rad:
+                continue
+            seen_rad.add(rid)
+            try:
+                det = _http_json(f"http://127.0.0.1:6767/api/movies?radarrid[]={int(rid)}", headers=hdrs, timeout=8) or {}
+                for m_item in (det.get("data") or []):
+                    _collect(m_item.get("subtitles") if isinstance(m_item, dict) else [])
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+    try:
+        e_wanted = _http_json("http://127.0.0.1:6767/api/episodes/wanted?length=200", headers=hdrs, timeout=8) or {}
+        seen_ser = set()
+        for row in (e_wanted.get("data") or []):
+            sid = row.get("sonarrSeriesId") if isinstance(row, dict) else None
+            if sid is None or sid in seen_ser:
+                continue
+            seen_ser.add(sid)
+            try:
+                det = _http_json(f"http://127.0.0.1:6767/api/episodes?seriesid[]={int(sid)}", headers=hdrs, timeout=10) or {}
+                for ep_item in (det.get("data") or []):
+                    _collect(ep_item.get("subtitles") if isinstance(ep_item, dict) else [])
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+    repaired = []
+    checked = 0
+    for sp in candidate_paths:
+        host_p = _map_bazarr_path_to_host(sp, active_disk=active_disk)
+        if not host_p:
+            continue
+        checked += 1
+        if sanitize_srt_file(host_p):
+            repaired.append(host_p)
+
+    if repaired:
+        print(f"🛠️ [BazarrSRT] Repaired {len(repaired)} malformed .srt source file(s).")
+    return {"checked": checked, "repaired": repaired}
 
 
 def _list_disk_sidecars(video_host_path):
@@ -1519,31 +1917,43 @@ def run_archive_subtitle_scan_gen(force=False, poll_interval=5.0, max_wait=MAX_S
                     if not fin2:
                         timed_out = True
 
-                # Stage 3: Search missing archive subtitles & upgrade existing ones
+                try:
+                    rep_res = repair_wanted_source_subtitles_in_bazarr(
+                        bazarr_key=bazarr_key,
+                        active_disk=disk_manager.get_active_disk(),
+                    )
+                    if rep_res.get("repaired"):
+                        yield f"[*] Bozuk kaynak altyazı dosyaları onarıldı ({len(rep_res['repaired'])} dosya)...\n"
+                except Exception:
+                    pass
+
+                # Stage 3: Search missing archive subtitles sequentially (skip auto-upgrade to avoid Bazarr overwrite/rate-limit loops)
                 stage3_candidates = (
                     "wanted_search_missing_subtitles_movies",
                     "wanted_search_missing_subtitles_series",
                     "search_wanted_subtitles",
-                    "upgrade_subtitles",
                 )
                 stage3_ids = [tid for tid in stage3_candidates if tid in available_tasks] if available_tasks else [
                     "wanted_search_missing_subtitles_movies",
                     "wanted_search_missing_subtitles_series",
                 ]
                 if stage3_ids and not timed_out and time.time() < deadline:
-                    yield f"[+] Aşama 3/3: Eksik & yükseltilebilir arşiv altyazıları aranıyor/senkronize ediliyor ({', '.join(stage3_ids)})...\n"
-                    trig3, fin3, errs3 = _run_task_stage(
-                        bazarr_key,
-                        stage3_ids,
-                        available_tasks,
-                        deadline,
-                        poll_interval=poll_interval,
-                    )
-                    executed_tasks.extend(trig3)
-                    for err in errs3:
-                        yield f"[!] Görev uyarısı ({err})\n"
-                    if not fin3:
-                        timed_out = True
+                    yield f"[+] Aşama 3/3: Eksik arşiv altyazıları aranıyor/senkronize ediliyor ({', '.join(stage3_ids)})...\n"
+                    for tid in stage3_ids:
+                        if timed_out or time.time() >= deadline:
+                            break
+                        trig3, fin3, errs3 = _run_task_stage(
+                            bazarr_key,
+                            [tid],
+                            available_tasks,
+                            deadline,
+                            poll_interval=poll_interval,
+                        )
+                        executed_tasks.extend(trig3)
+                        for err in errs3:
+                            yield f"[!] Görev uyarısı ({err})\n"
+                        if not fin3:
+                            timed_out = True
 
                 # Wait for Bazarr's async jobs_queue (ffsubsync workers spawned by Stage 3 downloads) before catch-ups
                 if not timed_out and time.time() < deadline:
@@ -1558,15 +1968,23 @@ def run_archive_subtitle_scan_gen(force=False, poll_interval=5.0, max_wait=MAX_S
 
                 # Stage 4 (Fallback Translation catch-up BEFORE slow ffsubsync): translate archive items missing target lang
                 if (not timed_out) and ((deadline - time.time()) > 60 or float(max_wait) < 60):
-                    translate_batch = 25 if force else 12
+                    tr_meta = {}
                     try:
-                        tr_queued = _queue_fallback_translations_in_bazarr(bazarr_key, max_batch=translate_batch)
+                        tr_queued = _queue_fallback_translations_in_bazarr(
+                            bazarr_key,
+                            max_batch=None,
+                            deadline=deadline,
+                            poll_interval=poll_interval,
+                            meta_out=tr_meta,
+                        )
                     except Exception:
                         tr_queued = []
                     if tr_queued:
                         yield f"[+] Eksik arşiv altyazıları kaynak dilden çevriliyor ({len(tr_queued)} öğe)...\n"
-                        if not _wait_for_bazarr_jobs_queue(bazarr_key, deadline, poll_interval=poll_interval):
+                        if (not tr_meta.get("sequential")) and (not _wait_for_bazarr_jobs_queue(bazarr_key, deadline, poll_interval=poll_interval)):
                             timed_out = True
+                    if tr_meta.get("rate_limited"):
+                        yield "[!] Gemini API hız/kota sınırına (429/503) ulaşıldı; kalan çeviriler sonraki taramaya bırakıldı.\n"
 
                 # Stage 5: Catch-up ffsubsync for previously downloaded archive subtitles with score <= 96% that were never synced
                 if (not timed_out) and ((deadline - time.time()) > 60 or float(max_wait) < 60):

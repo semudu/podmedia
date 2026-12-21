@@ -699,7 +699,6 @@ DEFAULT_FREE_BAZARR_PROVIDERS = [
     "embeddedsubtitles",
     "bsplayer",
     "yifysubtitles",
-    "subf2m",
     "subtitlecat",
     "subvault",
     "tvsubtitles",
@@ -710,7 +709,11 @@ DESIRED_SUBZERO_MODS = ("common", "remove_tags", "OCR_fixes", "remove_HI")
 VALID_BAZARR_TRANSLATORS = ("off", "google_translate", "gemini", "openai_compatible")
 DEFAULT_GEMINI_MODEL = "gemini-flash-lite-latest"
 RETIRED_GEMINI_MODELS = {"gemini-2.0-flash", "gemini-2.5-flash"}
-DEFAULT_GEMINI_BATCH_SIZE = 100
+DEFAULT_GEMINI_BATCH_SIZE = 250
+VALID_GEMINI_TIERS = ("free", "paid")
+DEFAULT_GEMINI_TIER = "free"
+DEFAULT_TRANSLATOR_SCORE_LLM = 90
+DEFAULT_TRANSLATOR_SCORE_BASIC = 70
 
 
 def _normalize_bazarr_translator_mode(val):
@@ -745,6 +748,57 @@ def _parse_gemini_keys(raw):
     return keys
 
 
+def _normalize_gemini_tier(val):
+    m = str(val or "").strip().lower()
+    if m in ("paid", "payg", "pay_as_you_go", "tier1"):
+        return "paid"
+    return DEFAULT_GEMINI_TIER
+
+
+def get_gemini_rate_profile(tier=DEFAULT_GEMINI_TIER, key_count=1):
+    """Returns rate-limit pacing and concurrency parameters scaled by Gemini tier & distinct key count."""
+    t = _normalize_gemini_tier(tier)
+    try:
+        k = max(1, int(key_count or 1))
+    except (TypeError, ValueError):
+        k = 1
+    if t == "paid":
+        return {
+            "tier": "paid",
+            "key_count": k,
+            "concurrent_jobs": 3,
+            "max_batch": 30,
+            "pace_seconds": 0.0,
+            "sequential": False,
+        }
+    if k >= 3:
+        return {
+            "tier": "free",
+            "key_count": k,
+            "concurrent_jobs": 2,
+            "max_batch": 15,
+            "pace_seconds": 5.0,
+            "sequential": True,
+        }
+    if k == 2:
+        return {
+            "tier": "free",
+            "key_count": k,
+            "concurrent_jobs": 1,
+            "max_batch": 10,
+            "pace_seconds": 8.0,
+            "sequential": True,
+        }
+    return {
+        "tier": "free",
+        "key_count": k,
+        "concurrent_jobs": 1,
+        "max_batch": 5,
+        "pace_seconds": 15.0,
+        "sequential": True,
+    }
+
+
 def _read_bazarr_creds():
     cfg = configparser.ConfigParser()
     if os.path.exists(CONFIG_FILE):
@@ -766,6 +820,9 @@ def _read_bazarr_creds():
         "gemini_keys": _parse_gemini_keys(cfg.get("bazarr", "gemini_api_key", fallback="")),
         "gemini_model": _normalize_gemini_model(
             cfg.get("bazarr", "gemini_model", fallback=DEFAULT_GEMINI_MODEL)
+        ),
+        "gemini_tier": _normalize_gemini_tier(
+            cfg.get("bazarr", "gemini_tier", fallback=DEFAULT_GEMINI_TIER)
         ),
         "openai_base_url": cfg.get("bazarr", "openai_base_url", fallback="").strip(),
         "openai_model": cfg.get("bazarr", "openai_model", fallback="").strip(),
@@ -1056,12 +1113,12 @@ def _sync_bazarr_quality_and_subsync(settings, form_pairs, changes):
     checker = subsync.get("checker") or {}
 
     desired_general = (
-        ("minimum_score", 70, int),
-        ("minimum_score_movie", 60, int),
-        ("upgrade_subs", True, bool),
+        ("minimum_score", 85, int),
+        ("minimum_score_movie", 72, int),
+        ("upgrade_subs", False, bool),
         ("days_to_upgrade_subs", 14, int),
         ("upgrade_frequency", 12, int),
-        ("upgrade_manual", True, bool),
+        ("upgrade_manual", False, bool),
         ("adaptive_searching", True, bool),
         ("wanted_search_frequency", 6, int),
         ("wanted_search_frequency_movie", 6, int),
@@ -1151,11 +1208,18 @@ def _sync_bazarr_quality_and_subsync(settings, form_pairs, changes):
 
 def _sync_bazarr_translator(settings, b_creds, form_pairs, changes):
     """Configures Bazarr 1.6.3 built-in fallback subtitle translation (Google Translate, Gemini, or OpenAI-compatible)."""
+    gen = settings.get("general") or {}
     cur = settings.get("translator") or {}
     mode = b_creds.get("translator_mode", "off")
     if mode == "off":
         if bool(cur.get("translate_fallback_enabled")):
             form_pairs.append(("settings-translator-translate_fallback_enabled", "false"))
+            try:
+                cur_cj = int(gen.get("concurrent_jobs")) if gen.get("concurrent_jobs") is not None else None
+            except (TypeError, ValueError):
+                cur_cj = None
+            if cur_cj is not None and cur_cj != 4:
+                form_pairs.append(("settings-general-concurrent_jobs", "4"))
             changes.append("bazarr:translator_off")
             return True
         return False
@@ -1183,12 +1247,30 @@ def _sync_bazarr_translator(settings, b_creds, form_pairs, changes):
         form_pairs.append(("settings-translator-translator_type", mode))
         dirty = True
 
+    desired_score = DEFAULT_TRANSLATOR_SCORE_LLM if mode in ("gemini", "openai_compatible") else DEFAULT_TRANSLATOR_SCORE_BASIC
     try:
         cur_score = int(cur.get("default_score") or 0)
     except (TypeError, ValueError):
         cur_score = 0
-    if cur_score != 50:
-        form_pairs.append(("settings-translator-default_score", "50"))
+    if cur_score != desired_score:
+        form_pairs.append(("settings-translator-default_score", str(desired_score)))
+        dirty = True
+
+    if mode == "gemini" and can_enable:
+        desired_cj = get_gemini_rate_profile(
+            b_creds.get("gemini_tier", DEFAULT_GEMINI_TIER),
+            len(effective_keys),
+        )["concurrent_jobs"]
+    elif mode == "openai_compatible" and can_enable:
+        desired_cj = 2
+    else:
+        desired_cj = 4
+    try:
+        cur_cj = int(gen.get("concurrent_jobs") or 0)
+    except (TypeError, ValueError):
+        cur_cj = 0
+    if cur_cj != desired_cj:
+        form_pairs.append(("settings-general-concurrent_jobs", str(desired_cj)))
         dirty = True
 
     if mode == "gemini":
@@ -1482,6 +1564,10 @@ def _bootstrap_bazarr(wait_seconds=35, force_sync=False):
             if not desired_providers:
                 desired_providers = [p for p in DEFAULT_FREE_BAZARR_PROVIDERS if p != "subtitlecat"]
 
+        subf2m_ua = str((settings.get("subf2m") or {}).get("user_agent") or "").strip()
+        if (not subf2m_ua) and ("subf2m" in desired_providers):
+            desired_providers = [p for p in desired_providers if p != "subf2m"]
+
         if b_creds["opensubtitles_user"] and b_creds["opensubtitles_pass"]:
             if "opensubtitlescom" not in desired_providers:
                 desired_providers.append("opensubtitlescom")
@@ -1621,6 +1707,17 @@ def _bootstrap_bazarr(wait_seconds=35, force_sync=False):
                 method="POST",
             )
             urllib.request.urlopen(post_req, timeout=8).close()
+            if any(c in changes for c in ("bazarr:opensubtitlescom", "bazarr:subdl", "bazarr:providers")):
+                try:
+                    rreq = urllib.request.Request(
+                        "http://127.0.0.1:6767/api/providers?action=reset",
+                        data=b"",
+                        headers={"X-API-KEY": bazarr_key},
+                        method="POST",
+                    )
+                    urllib.request.urlopen(rreq, timeout=5).close()
+                except Exception:
+                    pass
             for task_id in ("update_movies", "update_series", "check_health"):
                 try:
                     treq = urllib.request.Request(
