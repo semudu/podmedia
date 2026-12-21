@@ -2013,6 +2013,7 @@ class TestPodMediaV1Core(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(PROJECT_ROOT, rel)), f"Missing required release asset: {rel}")
 
     def test_watched_season_rating_cleanup_sync_and_unmonitor(self):
+        from datetime import datetime, timezone
         import contextlib
         import io
         import json
@@ -2028,6 +2029,8 @@ class TestPodMediaV1Core(unittest.TestCase):
             try:
                 now_ts = int(time.time())
                 old_ts = now_ts - 600
+                trakt_watched_iso = datetime.fromtimestamp(old_ts - 300, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+                trakt_rated_iso = datetime.fromtimestamp(old_ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
                 # Case A: Continuing show with only Season 1 watched & rated on Plex; Season 2 partially watched & unrated
                 sonarr_series_a = [{
@@ -2154,12 +2157,12 @@ class TestPodMediaV1Core(unittest.TestCase):
                     if "api.trakt.tv/sync/watched/shows" in url:
                         return _FakeResp([{
                             "show": {"ids": {"tvdb": 777, "imdb": "tt0777777"}},
-                            "seasons": [{"number": 1, "episodes": [{"number": 1, "last_watched_at": "2026-12-19T12:00:00.000Z"}]}],
+                            "seasons": [{"number": 1, "episodes": [{"number": 1, "last_watched_at": trakt_watched_iso}]}],
                         }])
                     if "api.trakt.tv/sync/ratings/seasons" in url:
                         return _FakeResp([{
                             "rating": 9,
-                            "rated_at": "2026-12-19T12:05:00.000Z",
+                            "rated_at": trakt_rated_iso,
                             "season": {"number": 1},
                             "show": {"ids": {"tvdb": 777, "imdb": "tt0777777"}},
                         }])
@@ -2327,6 +2330,7 @@ class TestPodMediaV1Core(unittest.TestCase):
                 media_watcher.MAINTENANCE_STATE_FILE = orig_maint
 
     def test_separate_movie_tv_cleanup_and_favorite_protection(self):
+        from datetime import datetime, timezone
         import contextlib
         import io
         import json
